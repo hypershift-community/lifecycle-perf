@@ -159,13 +159,11 @@ func TestPodAndTeardownFilterSQL(t *testing.T) {
 
 	teardown := buildTeardownFilterSQL(filter)
 	teardownWhere := teardown.where()
-	for _, want := range []string{
-		"t.variant = $3",
-		"NOT EXISTS (SELECT 1 FROM pod_timings tfp WHERE tfp.build_id = t.build_id AND tfp.flapped)",
-	} {
-		if !strings.Contains(teardownWhere, want) {
-			t.Errorf("teardown where missing %q in %q", want, teardownWhere)
-		}
+	if !strings.Contains(teardownWhere, "t.variant = $3") {
+		t.Errorf("teardown where missing variant clause in %q", teardownWhere)
+	}
+	if strings.Contains(teardownWhere, "flapped") {
+		t.Errorf("teardown where must not drop runs/teardowns on pod flap flag: %q", teardownWhere)
 	}
 }
 
@@ -187,11 +185,13 @@ func TestBuildRunFilterWhereAppliesNewFilters(t *testing.T) {
 		"cvar.variant = $4",
 		"crv.release_version = $5",
 		"r.result = 'SUCCESS'",
-		"fm.flapped_likely",
 	} {
 		if !strings.Contains(where, want) {
 			t.Errorf("where missing %q in %q", want, where)
 		}
+	}
+	if strings.Contains(where, "flapped") {
+		t.Errorf("run list where must not drop whole runs on milestone flap flag: %q", where)
 	}
 }
 

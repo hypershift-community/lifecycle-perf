@@ -373,13 +373,13 @@ func (s *PostgresStore) GetSummary(ctx context.Context, filter TrendFilter) (*Su
 		runScope.and("r.job_name = ?", filter.JobName)
 	}
 	runVariantFilterSQL(runScope, trendFilterValues(filter), "r")
-	if filter.ExcludeFlapped {
-		runScope.and("NOT EXISTS (SELECT 1 FROM milestone_timings fmm WHERE fmm.build_id = r.build_id AND fmm.flapped_likely)")
-	}
 	runReleaseFilterSQL(runScope, trendFilterValues(filter), "r")
 
 	// Cluster-level aggregates match the cluster columns directly so only the
 	// selected variant/release's clusters contribute to counts and percentiles.
+	// ExcludeFlapped applies to individual milestone rows (not whole runs or
+	// clusters), since nearly every real e2e run has at least one post-rollout
+	// condition transition on one of its clusters.
 	clusterScope := scope.clone()
 	if filter.Platform != "" && filter.Platform != "all" {
 		clusterScope.and("r.platform = ?", filter.Platform)
@@ -388,8 +388,10 @@ func (s *PostgresStore) GetSummary(ctx context.Context, filter TrendFilter) (*Su
 		clusterScope.and("r.job_name = ?", filter.JobName)
 	}
 	clusterFilterSQL(clusterScope, trendFilterValues(filter), "ct")
+
+	milestoneCountScope := clusterScope.clone()
 	if filter.ExcludeFlapped {
-		clusterScope.and("NOT EXISTS (SELECT 1 FROM milestone_timings fcm WHERE fcm.cluster_id = ct.id AND fcm.flapped_likely)")
+		milestoneCountScope.and("NOT mt.flapped_likely")
 	}
 
 	runWhere := runScope.where()
@@ -404,13 +406,19 @@ func (s *PostgresStore) GetSummary(ctx context.Context, filter TrendFilter) (*Su
 		return nil, fmt.Errorf("query run totals: %w", err)
 	}
 
-	err = s.pool.QueryRow(ctx, `
-		SELECT
-			(SELECT COUNT(*) FROM cluster_timings ct JOIN prow_runs r ON r.build_id = ct.build_id`+clusterScope.where()+`),
-			(SELECT COUNT(*) FROM milestone_timings mt JOIN cluster_timings ct ON ct.id = mt.cluster_id JOIN prow_runs r ON r.build_id = mt.build_id`+clusterScope.where()+`)
-	`, clusterScope.args...).Scan(&out.TotalClusters, &out.TotalMilestones)
+	err = s.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM cluster_timings ct JOIN prow_runs r ON r.build_id = ct.build_id`+clusterScope.where(),
+		clusterScope.args...,
+	).Scan(&out.TotalClusters)
 	if err != nil {
-		return nil, fmt.Errorf("query cluster totals: %w", err)
+		return nil, fmt.Errorf("query cluster total: %w", err)
+	}
+	err = s.pool.QueryRow(ctx,
+		`SELECT COUNT(*) FROM milestone_timings mt JOIN cluster_timings ct ON ct.id = mt.cluster_id JOIN prow_runs r ON r.build_id = mt.build_id`+milestoneCountScope.where(),
+		milestoneCountScope.args...,
+	).Scan(&out.TotalMilestones)
+	if err != nil {
+		return nil, fmt.Errorf("query milestone total: %w", err)
 	}
 
 	rows, err := s.pool.Query(ctx, `
@@ -689,15 +697,12 @@ func podFilterSQL(f *sqlFilter, filter filterValues, podAlias string) {
 }
 
 // teardownFilterSQL appends teardown_timings-level predicates for
-// teardownAlias. Teardowns have no flap flag of their own, so ExcludeFlapped
-// drops teardowns belonging to runs where any pod flapped.
+// teardownAlias. Teardowns measure cluster deletion duration and do not have a
+// flap flag; ExcludeFlapped intentionally applies only to milestone and pod
+// rows so post-rollout pod restarts never hide teardown measurements.
 func teardownFilterSQL(f *sqlFilter, filter filterValues, teardownAlias string) {
 	if filter.Variant != "" && filter.Variant != "all" {
 		f.and(teardownAlias+".variant = ?", filter.Variant)
-	}
-	if filter.ExcludeFlapped {
-		f.and("NOT EXISTS (SELECT 1 FROM pod_timings tfp WHERE tfp.build_id = " + teardownAlias +
-			".build_id AND tfp.flapped)")
 	}
 }
 
@@ -1007,9 +1012,6 @@ func buildRunFilterWhere(filter RunFilter) *sqlFilter {
 	runReleaseFilterSQL(f, v, "r")
 	if filter.OnlySuccess {
 		f.and("r.result = 'SUCCESS'")
-	}
-	if filter.ExcludeFlapped {
-		f.and("NOT EXISTS (SELECT 1 FROM milestone_timings fm WHERE fm.build_id = r.build_id AND fm.flapped_likely)")
 	}
 	return f
 }
