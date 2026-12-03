@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -701,6 +702,68 @@ func TestServesIndexHTML(t *testing.T) {
 	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
 		t.Errorf("Cache-Control = %q, want %q", got, "no-cache")
+	}
+}
+
+// TestIndexHTMLGlossaryWiring guards the inline info-icon wiring: every icon
+// must reference a key that exists in the GLOSSARY definition, so a renamed or
+// removed term never leaves a dangling tooltip.
+func TestIndexHTMLGlossaryWiring(t *testing.T) {
+	h := newTestServer(t, &fakeStore{})
+	rec := doRequest(t, h, http.MethodGet, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+
+	for _, want := range []string{`id="glossaryBtn"`, `id="glossaryModal"`, `id="infoPopover"`, "DEFAULT_PAGE_SIZE = 10"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("index page is missing %q", want)
+		}
+	}
+
+	// Isolate the GLOSSARY object so the test tracks the single source of truth.
+	const glossaryStart = "const GLOSSARY = {"
+	start := strings.Index(body, glossaryStart)
+	if start == -1 {
+		t.Fatal("index page is missing the GLOSSARY definition")
+	}
+	rest := body[start:]
+	end := strings.Index(rest, "const GLOSSARY_INDEX")
+	if end == -1 {
+		t.Fatal("could not locate the end of the GLOSSARY definition")
+	}
+
+	// Term entries are indented eight spaces inside their category object.
+	termKeyRe := regexp.MustCompile(`(?m)^        ([A-Za-z0-9_]+): \{`)
+	keys := map[string]bool{}
+	for _, m := range termKeyRe.FindAllStringSubmatch(rest[:end], -1) {
+		keys[m[1]] = true
+	}
+	if len(keys) < 10 {
+		t.Fatalf("parsed only %d GLOSSARY keys, want at least 10: %v", len(keys), keys)
+	}
+
+	dataGlossaryRe := regexp.MustCompile(`data-glossary="([A-Za-z0-9_]+)"`)
+	infoIconRe := regexp.MustCompile(`infoIcon\(\s*['"]([A-Za-z0-9_]+)['"]\s*\)`)
+
+	refs := map[string]int{}
+	for _, m := range dataGlossaryRe.FindAllStringSubmatch(body, -1) {
+		refs[m[1]]++
+	}
+	for _, m := range infoIconRe.FindAllStringSubmatch(body, -1) {
+		refs[m[1]]++
+	}
+
+	wired := 0
+	for key, n := range refs {
+		wired += n
+		if !keys[key] {
+			t.Errorf("info icon references undefined glossary key %q", key)
+		}
+	}
+	if wired < 10 {
+		t.Errorf("wired %d info icons, want at least 10", wired)
 	}
 }
 

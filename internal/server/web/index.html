@@ -332,15 +332,148 @@
     }
     .pager-btn:hover:not(:disabled) { border-color: var(--accent); }
     .pager-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    /* ---- Glossary modal, info icons, and shared tooltip popover ---- */
+    .info-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      padding: 0;
+      margin-left: 4px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.62rem;
+      font-style: normal;
+      font-weight: 700;
+      line-height: 1;
+      vertical-align: middle;
+      cursor: help;
+    }
+    .info-icon:hover, .info-icon:focus-visible {
+      color: var(--text);
+      border-color: var(--accent);
+      outline: none;
+    }
+    .heading-row { display: flex; align-items: center; }
+    .freshness-group { display: inline-flex; align-items: center; gap: 6px; }
+    .head-tools { display: inline-flex; align-items: center; gap: 6px; }
+    #infoPopover {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 1000;
+      width: max-content;
+      max-width: 320px;
+      padding: 12px 14px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      font-size: 0.82rem;
+      line-height: 1.45;
+      color: var(--text);
+      display: none;
+    }
+    #infoPopover.open { display: block; }
+    #infoPopover .pop-title { font-weight: 600; margin-bottom: 4px; }
+    #infoPopover .pop-desc { color: var(--muted); }
+    #infoPopover .pop-more {
+      margin-top: 8px;
+      padding: 0;
+      background: none;
+      border: none;
+      color: #7dd3fc;
+      font-family: inherit;
+      font-size: 0.78rem;
+      cursor: pointer;
+    }
+    #infoPopover .pop-more:hover { text-decoration: underline; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 900;
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 8vh 16px 16px;
+      background: rgba(0, 0, 0, 0.6);
+      overflow-y: auto;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 720px;
+      max-height: 80vh;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+    }
+    .modal-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .modal-head h2 { margin: 0; font-size: 1.05rem; }
+    .modal-search { padding: 12px 18px; border-bottom: 1px solid var(--border); }
+    .modal-search input {
+      width: 100%;
+      padding: 8px 12px;
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.88rem;
+      font-family: inherit;
+    }
+    .modal-search input:focus { outline: none; border-color: var(--accent); }
+    .modal-body { padding: 8px 18px 18px; overflow-y: auto; }
+    .glossary-cat {
+      margin: 18px 0 8px;
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+    }
+    .glossary-cat:first-child { margin-top: 8px; }
+    .glossary-item { padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .glossary-item:last-child { border-bottom: none; }
+    .glossary-item.highlight {
+      padding-left: 10px;
+      padding-right: 10px;
+      background: rgba(99, 102, 241, 0.14);
+      border-radius: 6px;
+    }
+    .glossary-item .g-title { font-weight: 600; font-size: 0.9rem; }
+    .glossary-item .g-tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.7rem;
+      font-weight: 400;
+      color: var(--muted);
+    }
+    .glossary-item .g-desc { margin-top: 3px; font-size: 0.82rem; color: var(--muted); }
+    .glossary-empty { padding: 24px 0; text-align: center; color: var(--muted); }
+    mark { background: rgba(255, 153, 0, 0.3); color: var(--text); border-radius: 2px; }
   </style>
 </head>
 <body>
   <header>
     <div>
       <h1>HyperShift Lifecycle Performance</h1>
-      <div class="sub">CNTRLPLANE-4310 PoC · v2 AWS &amp; Self-Managed Azure Presubmits (main) · <span id="lastScraped">loading...</span> · active span: <span id="dateSpan">—</span> · <span class="freshness" id="freshness">freshness unknown</span></div>
+      <div class="sub">CNTRLPLANE-4310 PoC · v2 AWS &amp; Self-Managed Azure Presubmits (main) · <span id="lastScraped">loading...</span> · active span: <span id="dateSpan">—</span> · <span class="freshness-group"><span class="freshness" id="freshness">freshness unknown</span><button type="button" class="info-icon" data-glossary="freshness" aria-label="Explain data freshness">i</button></span></div>
     </div>
     <div class="header-links">
+      <button class="btn" id="glossaryBtn" type="button" onclick="openGlossary()" aria-haspopup="dialog">? Glossary</button>
       <a class="btn" id="openMetricsLink" href="/api/v1/openmetrics?days=14&only_success=true" target="_blank">Export OpenMetrics</a>
       <button class="btn" onclick="refreshFiltered()">Refresh</button>
     </div>
@@ -367,13 +500,13 @@
         </select>
       </div>
       <div class="field">
-        <label for="variantSel">HostedCluster Variant</label>
+        <label for="variantSel">HostedCluster Variant<button type="button" class="info-icon" data-glossary="variant_filter" aria-label="Explain HostedCluster variant filter">i</button></label>
         <select id="variantSel">
           <option value="all">All Variants</option>
         </select>
       </div>
       <div class="field">
-        <label for="milestoneSel">Lifecycle Milestone</label>
+        <label for="milestoneSel">Lifecycle Milestone<button type="button" class="info-icon" data-glossary="milestone_filter" aria-label="Explain lifecycle milestone filter">i</button></label>
         <select id="milestoneSel">
           <option value="InitialVersionRollout">InitialVersionRollout (Full Startup)</option>
         </select>
@@ -385,7 +518,7 @@
         </select>
       </div>
       <div class="field">
-        <label for="releaseFilter">Release</label>
+        <label for="releaseFilter">Release<button type="button" class="info-icon" data-glossary="release_filter" aria-label="Explain release filter">i</button></label>
         <select id="releaseFilter">
           <option value="all">All Releases</option>
         </select>
@@ -403,11 +536,11 @@
       </div>
       <label class="check-field">
         <input type="checkbox" id="onlySuccessChk" checked />
-        Successful runs only
+        Successful runs only<button type="button" class="info-icon" data-glossary="only_success" aria-label="Explain only successful runs">i</button>
       </label>
       <label class="check-field">
         <input type="checkbox" id="excludeFlappedChk" checked />
-        Exclude post-rollout flaps
+        Exclude post-rollout flaps<button type="button" class="info-icon" data-glossary="exclude_flapped" aria-label="Explain excluding flapped conditions">i</button>
       </label>
       <div class="filter-status">
         <span class="filter-badge" id="filterBadge" hidden></span>
@@ -421,7 +554,10 @@
       <div class="panel">
         <div class="panel-head">
           <div>
-            <h2 id="trendTitle">Milestone Trend</h2>
+            <div class="heading-row">
+              <h2 id="trendTitle">Milestone Trend</h2>
+              <button type="button" class="info-icon" data-glossary="base_sha" aria-label="Explain base SHA markers">i</button>
+            </div>
             <div class="hint">Daily p50 line + per-cluster scatter points (click a point to open Spyglass)</div>
           </div>
           <div class="toolbar">
@@ -430,9 +566,10 @@
               <button class="seg-btn is-active" data-scale="linear" aria-pressed="true" onclick="setTrendScale('linear')">Linear</button>
               <button class="seg-btn" data-scale="log" aria-pressed="false" onclick="setTrendScale('log')">Log</button>
             </div>
+            <button type="button" class="info-icon" data-glossary="log_scale" aria-label="Explain linear / log scale">i</button>
             <label class="check-inline" title="Show dashed daily p95 lines and a faint p25–p75 band">
               <input type="checkbox" id="trendOverlayChk" onchange="setTrendOverlay(this.checked)" />
-              p95 + IQR
+              p95 + IQR<button type="button" class="info-icon" data-glossary="percentiles_iqr" aria-label="Explain p95 and IQR overlay">i</button>
             </label>
           </div>
         </div>
@@ -442,7 +579,10 @@
         </div>
       </div>
       <div class="panel">
-        <h2 id="breakdownTitle">Milestone Waterfall (p50 / p95)</h2>
+        <div class="heading-row">
+          <h2 id="breakdownTitle">Milestone Waterfall (p50 / p95)</h2>
+          <button type="button" class="info-icon" data-glossary="milestone_waterfall" aria-label="Explain milestone waterfall">i</button>
+        </div>
         <div class="hint">Time from resource creationTimestamp to condition=True</div>
         <div class="chart-wrap" id="breakdownWrap">
           <canvas id="breakdownChart"></canvas>
@@ -454,10 +594,16 @@
     <section class="panel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
-          <h2 id="passRateTitle">CI Pass Rate &amp; Failure Modes</h2>
+          <div class="heading-row">
+            <h2 id="passRateTitle">CI Pass Rate &amp; Failure Modes</h2>
+            <button type="button" class="info-icon" data-glossary="pass_rate" aria-label="Explain CI pass rate">i</button>
+          </div>
           <div class="hint">Daily outcome mix (success / failure / aborted / no clusters) across every scraped run in the window — independent of the successful-runs-only latency filter</div>
         </div>
-        <span class="pill" id="passRatePill" hidden></span>
+        <div class="head-tools">
+          <button type="button" class="info-icon" data-glossary="no_clusters" aria-label="Explain no-cluster runs">i</button>
+          <span class="pill" id="passRatePill" hidden></span>
+        </div>
       </div>
       <div class="chart-wrap" style="height:300px;">
         <canvas id="passRateChart"></canvas>
@@ -468,7 +614,10 @@
     <section class="panel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
-          <h2 id="slowModeTitle">Duration Distribution &amp; Slow-Mode Diagnosis</h2>
+          <div class="heading-row">
+            <h2 id="slowModeTitle">Duration Distribution &amp; Slow-Mode Diagnosis</h2>
+            <button type="button" class="info-icon" data-glossary="slow_mode" aria-label="Explain slow-mode threshold">i</button>
+          </div>
           <div class="hint">Per-cluster duration histogram (200s buckets) against the 25m slow-mode threshold, plus the runs contributing the most slow clusters</div>
         </div>
         <span class="pill" id="slowModePill" hidden></span>
@@ -501,7 +650,10 @@
     <section class="panel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
-          <h2 id="phaseTitle">Lifecycle Phase Waterfall (Control Plane vs Data Plane)</h2>
+          <div class="heading-row">
+            <h2 id="phaseTitle">Lifecycle Phase Waterfall (Control Plane vs Data Plane)</h2>
+            <button type="button" class="info-icon" data-glossary="phase_waterfall" aria-label="Explain lifecycle phase waterfall">i</button>
+          </div>
           <div class="hint">Per-cluster phase durations in lifecycle order — control-plane phases in platform colors, data-plane phases in teal (AWS) / violet (Azure)</div>
         </div>
         <span class="pill" id="phasePill" hidden></span>
@@ -533,7 +685,10 @@
     <section class="panel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
-          <h2 id="podTitle">Control-Plane Pod Startup Breakdown</h2>
+          <div class="heading-row">
+            <h2 id="podTitle">Control-Plane Pod Startup Breakdown</h2>
+            <button type="button" class="info-icon" data-glossary="pod_startup" aria-label="Explain control-plane pod startup">i</button>
+          </div>
           <div class="hint">AWS vs Azure p50 per control-plane component — toggle the metric to compare either side by side</div>
         </div>
         <div class="seg-toggle" id="podMetricToggle" role="group" aria-label="Pod chart metric">
@@ -557,7 +712,7 @@
               <th>p50 Since Create</th>
               <th>p95 Since Create</th>
               <th>Avg Restarts</th>
-              <th>% Restarted</th>
+              <th>% Restarted<button type="button" class="info-icon" data-glossary="post_rollout_pods" aria-label="Explain post-rollout pods">i</button></th>
               <th>Top Restart Reason</th>
             </tr>
           </thead>
@@ -568,7 +723,10 @@
     </section>
 
     <section class="panel" style="margin-bottom:20px;">
-      <h2 id="teardownTitle">HostedCluster Teardown Performance</h2>
+      <div class="heading-row">
+        <h2 id="teardownTitle">HostedCluster Teardown Performance</h2>
+        <button type="button" class="info-icon" data-glossary="teardown" aria-label="Explain teardown performance">i</button>
+      </div>
       <div class="hint">Stacked p50 of HostedCluster destroy + infrastructure destroy time per platform and variant</div>
       <div class="chart-wrap" id="teardownWrap" style="height:300px;">
         <canvas id="teardownChart"></canvas>
@@ -594,7 +752,10 @@
     </section>
 
     <section class="panel" style="margin-bottom:20px;">
-      <h2 id="variantTitle">Variant Comparison</h2>
+      <div class="heading-row">
+        <h2 id="variantTitle">Variant Comparison</h2>
+        <button type="button" class="info-icon" data-glossary="variant_filter" aria-label="Explain variant comparison">i</button>
+      </div>
       <div class="hint">Duration of the selected milestone by platform and HostedCluster variant (click a row to focus that variant)</div>
       <div style="overflow-x:auto;">
         <table>
@@ -618,7 +779,10 @@
     <section class="panel" id="prPanel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
-          <h2>PR vs. Main Baseline Comparison</h2>
+          <div class="heading-row">
+            <h2>PR vs. Main Baseline Comparison</h2>
+            <button type="button" class="info-icon" data-glossary="pr_regression" aria-label="Explain PR comparison verdict">i</button>
+          </div>
           <div class="hint">Compares one pull request's milestone durations against other presubmits' p50/p95 over the active window (flags regressions only above baseline p95)</div>
         </div>
         <div class="toolbar">
@@ -676,6 +840,20 @@
       <div class="drawer" id="runDrawer"></div>
     </section>
   </main>
+
+  <div class="modal-backdrop" id="glossaryModal" role="dialog" aria-modal="true" aria-labelledby="glossaryTitle" onclick="if (event.target === this) closeGlossary()">
+    <div class="modal">
+      <div class="modal-head">
+        <h2 id="glossaryTitle">Glossary</h2>
+        <button class="btn" type="button" onclick="closeGlossary()" aria-label="Close glossary">Close</button>
+      </div>
+      <div class="modal-search">
+        <input type="search" id="glossarySearch" placeholder="Filter terms by name, category, or description…" aria-label="Search glossary" autocomplete="off" oninput="renderGlossary()" />
+      </div>
+      <div class="modal-body" id="glossaryBody"></div>
+    </div>
+  </div>
+  <div id="infoPopover" role="tooltip"></div>
 
   <script>
     let trendChart = null;
@@ -1274,7 +1452,7 @@
           : `${coverage} · Full Startup p50: ${fmtSec(ps.p50_initial_version_sec)}`;
         cards.push(`
           <div class="card">
-            <div class="label"><span class="badge ${cls}">${ps.platform.toUpperCase()}</span> ${escapeHtml(activeMilestone)} (p50 / p95)</div>
+            <div class="label"><span class="badge ${cls}">${ps.platform.toUpperCase()}</span> ${escapeHtml(activeMilestone)} (p50 / p95)${infoIcon('percentiles_iqr')}</div>
             <div class="value">${fmtSec(p50)} <span style="font-size:1rem;color:var(--muted);white-space:nowrap">/ ${fmtSec(p95)}</span></div>
             <div class="meta">${metaFirst}</div>
             <div class="meta">CP Ready p50: ${fmtSec(ps.p50_control_plane_sec)} · NodePool p50: ${fmtSec(ps.p50_nodepool_ready_sec)}</div>
@@ -1295,7 +1473,7 @@
       if (!overall) {
         return `
           <div class="card">
-            <div class="label">CI Pass Rate (all runs)</div>
+            <div class="label">CI Pass Rate (all runs)${infoIcon('pass_rate')}</div>
             <div class="value" style="color:var(--muted)">—</div>
             <div class="meta">Pass-rate endpoint unavailable (rollout in progress)</div>
           </div>`;
@@ -1309,10 +1487,10 @@
         : fmtPct(overall.pass_rate_pct);
       return `
         <div class="card">
-          <div class="label">CI Pass Rate (all runs)</div>
+        <div class="label">CI Pass Rate (all runs)${infoIcon('pass_rate')}</div>
           <div class="value" style="font-size:1.2rem">${escapeHtml(headline)}</div>
           ${lines || `<div class="kpi-line">Overall <strong>${fmtPct(overall.pass_rate_pct)}</strong> (${overall.success}/${overall.total}) · excl. aborted ${fmtPct(overall.pass_rate_excl_aborted_pct)}</div>`}
-          <div class="kpi-line">Overall ${overall.total} runs · ${overall.failure} failed · ${overall.aborted} aborted${overall.no_clusters ? ` · ${overall.no_clusters} no-clusters` : ''}</div>
+          <div class="kpi-line">Overall ${overall.total} runs · ${overall.failure} failed · ${overall.aborted} aborted${overall.no_clusters ? ` · ${overall.no_clusters} no-clusters${infoIcon('no_clusters')}` : ''}</div>
         </div>`;
     }
 
@@ -1323,7 +1501,7 @@
       if (!platforms.length) {
         return `
           <div class="card">
-            <div class="label">Slow Mode (&gt; 25m)</div>
+            <div class="label">Slow Mode (&gt; 25m)${infoIcon('slow_mode')}</div>
             <div class="value" style="color:var(--muted)">—</div>
             <div class="meta">Slow-mode endpoint unavailable (rollout in progress)</div>
           </div>`;
@@ -1336,7 +1514,7 @@
       }).join('');
       return `
         <div class="card">
-          <div class="label">Slow Mode (${threshold})</div>
+          <div class="label">Slow Mode (${threshold})${infoIcon('slow_mode')}</div>
           <div class="value" style="font-size:1.2rem">${escapeHtml(headline)}</div>
           ${lines}
         </div>`;
@@ -3085,6 +3263,320 @@
       if (fullVariants.length) rebuildVariantOptions();
       refreshFiltered();
     }
+
+
+    // ---- Glossary: single source of truth for every term and tooltip ----
+    // Grouped by category; the modal renders from this object and infoIcon()
+    // lookups come from the flattened index, so wording lives in one place.
+    const GLOSSARY = {
+      'Outcomes': {
+        pass_rate: {
+          title: 'CI Pass Rate',
+          desc: `Share of Prow runs that passed (SUCCESS), overall and excluding aborted runs, across all scraped runs. Computed independently of the successful-only latency filter.`,
+        },
+        no_clusters: {
+          title: 'No Clusters',
+          desc: `Non-SUCCESS runs with cluster_count = 0 or duration under 60s — failed or aborted before provisioning a HostedCluster (build, infra, lease, or cancelled runs). Separated from real e2e failures.`,
+        },
+        slow_mode: {
+          title: 'Slow-Mode (>25m / 1500s)',
+          desc: `Share of clusters whose InitialVersionRollout exceeds 25 minutes (1500s). Tracks bimodal tail stalls — e.g. EC2/node provisioning or operator retry spikes — that p50 hides.`,
+        },
+        pr_regression: {
+          title: 'PR Comparison Verdict',
+          desc: `Flags a regression only when the PR exceeds both the baseline p95 AND the minimum delta threshold, comparing the PR against other presubmits on main.`,
+        },
+      },
+      'Lifecycle & Phases': {
+        phase_waterfall: {
+          title: 'Lifecycle Phase Waterfall',
+          desc: `Splits cluster startup into Control Plane (Infra Ready, Etcd Ready, KAS Ready, CP Version Complete) versus Data Plane (NodePool Ready, Initial Version Rollout) phases.`,
+        },
+        milestone_waterfall: {
+          title: 'Milestone Waterfall',
+          desc: `Time from HostedCluster/NodePool creationTimestamp to each condition=True transition.`,
+        },
+        pod_startup: {
+          title: 'Control-Plane Pod Startup',
+          desc: `Measures both Since HC Create (when the pod became Ready relative to HostedCluster creation) and Pod Ready (container startup duration), plus % restarted and the top restart reason.`,
+        },
+        teardown: {
+          title: 'Teardown Performance',
+          desc: `HostedCluster destroy, infra destroy, and total destroy durations, including failed teardowns.`,
+        },
+      },
+      'Statistics & Quality': {
+        percentiles_iqr: {
+          title: 'p50 / p95 / IQR',
+          desc: `Median (p50), 95th-percentile tail (p95), and the interquartile range (p25–p75, shown as a shaded band).`,
+        },
+        flapped: {
+          title: 'Flapped Conditions',
+          desc: `Condition transitions that flipped back to True long after initial rollout (e.g. during upgrade/scale tests). Excluded from timing aggregations when "Exclude flapped" is enabled, without hiding whole Prow runs.`,
+        },
+        post_rollout_pods: {
+          title: 'Post-Rollout Pods',
+          desc: `Pods created after InitialVersionRollout completed (or a >45m fallback), marked flapped so upgrade/scale replacement pods do not pollute initial startup p95.`,
+        },
+        base_sha: {
+          title: 'Base SHA Markers',
+          desc: `Vertical dashed markers on trend charts where the main branch base commit changed.`,
+        },
+        freshness: {
+          title: 'Data Freshness',
+          desc: `Age since the last scrape and the newest completed Prow run. Warns when scrape lag exceeds 2h.`,
+        },
+      },
+      'Filters & Controls': {
+        only_success: {
+          title: 'Only Successful Runs',
+          desc: `Restricts latency/timing charts to SUCCESS Prow runs so failed/aborted runs do not skew baselines (CI Pass Rate always uses all runs).`,
+        },
+        exclude_flapped: {
+          title: 'Exclude Flapped',
+          desc: `Filters out flapped milestone rows and post-rollout pod rows from timing calculations while keeping all runs visible.`,
+        },
+        milestone_filter: {
+          title: 'Milestone',
+          desc: `Selects which HostedCluster/NodePool readiness milestone drives KPIs, trends, slow-mode, and variant comparisons.`,
+        },
+        variant_filter: {
+          title: 'Variant',
+          desc: `Filters by e2e test cluster variant (e.g. default, autoscaling, etcd-sharded).`,
+        },
+        release_filter: {
+          title: 'Release',
+          desc: `Filters by the OpenShift release payload version recorded on each HostedCluster.`,
+        },
+        log_scale: {
+          title: 'Linear / Log Scale',
+          desc: `Switches the trend chart Y-axis between linear and logarithmic scale to inspect fast milestones alongside slow-mode outliers.`,
+        },
+      },
+    };
+
+    const GLOSSARY_INDEX = (() => {
+      const index = {};
+      for (const [category, terms] of Object.entries(GLOSSARY)) {
+        for (const [key, term] of Object.entries(terms)) {
+          index[key] = Object.assign({ key, category }, term);
+        }
+      }
+      return index;
+    })();
+
+    function glossaryTerm(key) {
+      return GLOSSARY_INDEX[key] || null;
+    }
+
+    // infoIcon is the one builder for the inline "i" affordance. It reads the
+    // title from the registry so labels can never drift from the glossary.
+    function infoIcon(key) {
+      const term = glossaryTerm(key);
+      const title = term ? term.title : key;
+      return '<button type="button" class="info-icon" data-glossary="' + escapeHtml(key) + '" aria-label="Explain ' + escapeHtml(title) + '">i</button>';
+    }
+
+    // ---- Shared floating popover (#infoPopover) ----
+    const infoPopoverEl = $('infoPopover');
+    let infoPopoverAnchor = null;
+
+    function positionInfoPopover(anchor) {
+      if (!infoPopoverEl) return;
+      const rect = anchor.getBoundingClientRect();
+      const gap = 8;
+      const pad = 8;
+      // Reset to origin first so offsetWidth/Height reflect the unclamped box.
+      infoPopoverEl.style.left = '0px';
+      infoPopoverEl.style.top = '0px';
+      const pw = infoPopoverEl.offsetWidth;
+      const ph = infoPopoverEl.offsetHeight;
+      let left = rect.left;
+      let top = rect.bottom + gap;
+      // Clamp horizontally so the box never clips off either edge.
+      if (left + pw + pad > window.innerWidth) left = window.innerWidth - pw - pad;
+      if (left < pad) left = pad;
+      // Flip above the anchor when there is not enough room below.
+      if (top + ph + pad > window.innerHeight && rect.top - ph - gap > pad) {
+        top = rect.top - ph - gap;
+      }
+      // Final vertical clamp for anchors that are themselves off-screen-ish.
+      if (top + ph + pad > window.innerHeight) top = Math.max(pad, window.innerHeight - ph - pad);
+      if (top < pad) top = pad;
+      infoPopoverEl.style.left = left + 'px';
+      infoPopoverEl.style.top = top + 'px';
+    }
+
+    function showInfoPopover(icon) {
+      const key = icon.getAttribute('data-glossary');
+      const term = glossaryTerm(key);
+      if (!term || !infoPopoverEl) return;
+      cancelHideInfoPopover();
+      infoPopoverAnchor = icon;
+      infoPopoverEl.innerHTML =
+        '<div class="pop-title">' + escapeHtml(term.title) + '</div>' +
+        '<div class="pop-desc">' + escapeHtml(term.desc) + '</div>' +
+        '<button type="button" class="pop-more" data-pop-glossary="' + escapeHtml(key) + '">View in Glossary →</button>';
+      infoPopoverEl.classList.add('open');
+      positionInfoPopover(icon);
+    }
+
+    // A tiny grace period lets the pointer travel from the icon into the
+    // popover (or focus move to its button) without the box vanishing first.
+    let infoHideTimer = null;
+    function scheduleHideInfoPopover() {
+      clearTimeout(infoHideTimer);
+      infoHideTimer = setTimeout(hideInfoPopover, 150);
+    }
+    function cancelHideInfoPopover() {
+      clearTimeout(infoHideTimer);
+    }
+
+    function hideInfoPopover() {
+      clearTimeout(infoHideTimer);
+      if (!infoPopoverEl) return;
+      infoPopoverEl.classList.remove('open');
+      infoPopoverAnchor = null;
+    }
+
+    if (infoPopoverEl) {
+      infoPopoverEl.addEventListener('mouseenter', cancelHideInfoPopover);
+      infoPopoverEl.addEventListener('mouseleave', scheduleHideInfoPopover);
+    }
+
+    function closestInfoIcon(target) {
+      if (!target || typeof target.closest !== 'function') return null;
+      return target.closest('.info-icon');
+    }
+
+    // Event delegation so both static markup and dynamically rendered KPI
+    // cards / tables get tooltips without re-binding listeners. mouseenter and
+    // mouseleave do not bubble, so they run in the capture phase.
+    document.addEventListener('mouseenter', (event) => {
+      const icon = closestInfoIcon(event.target);
+      if (icon) showInfoPopover(icon);
+    }, true);
+
+    document.addEventListener('mouseleave', (event) => {
+      const icon = closestInfoIcon(event.target);
+      if (icon && infoPopoverAnchor === icon) scheduleHideInfoPopover();
+    }, true);
+
+    document.addEventListener('focusin', (event) => {
+      const icon = closestInfoIcon(event.target);
+      if (icon) showInfoPopover(icon);
+    });
+
+    document.addEventListener('focusout', (event) => {
+      const icon = closestInfoIcon(event.target);
+      if (icon && infoPopoverAnchor === icon) scheduleHideInfoPopover();
+    });
+
+    document.addEventListener('click', (event) => {
+      const target = event.target;
+      const more = target && typeof target.closest === 'function' ? target.closest('[data-pop-glossary]') : null;
+      if (more) {
+        const key = more.getAttribute('data-pop-glossary');
+        hideInfoPopover();
+        openGlossary(key);
+        return;
+      }
+      const icon = closestInfoIcon(target);
+      if (icon) {
+        // Click toggles, so touch/keyboard users can open and dismiss it.
+        if (infoPopoverAnchor === icon && infoPopoverEl && infoPopoverEl.classList.contains('open')) {
+          hideInfoPopover();
+        } else {
+          showInfoPopover(icon);
+        }
+        return;
+      }
+      if (infoPopoverEl && !infoPopoverEl.contains(target)) hideInfoPopover();
+    });
+
+    window.addEventListener('scroll', () => {
+      if (infoPopoverAnchor) positionInfoPopover(infoPopoverAnchor);
+    }, true);
+    window.addEventListener('resize', () => {
+      if (infoPopoverAnchor) positionInfoPopover(infoPopoverAnchor);
+    });
+
+    // ---- Glossary modal ----
+    const glossaryModalEl = $('glossaryModal');
+    const glossarySearchEl = $('glossarySearch');
+    const glossaryBodyEl = $('glossaryBody');
+    let glossaryHighlightKey = null;
+
+    function openGlossary(key) {
+      if (!glossaryModalEl) return;
+      glossaryHighlightKey = key || null;
+      if (glossarySearchEl) glossarySearchEl.value = '';
+      renderGlossary();
+      glossaryModalEl.classList.add('open');
+      const highlighted = glossaryHighlightKey
+        ? glossaryBodyEl.querySelector('[data-term="' + CSS.escape(glossaryHighlightKey) + '"]')
+        : null;
+      if (highlighted) {
+        highlighted.scrollIntoView({ block: 'center' });
+      } else if (glossarySearchEl) {
+        glossarySearchEl.focus();
+      }
+    }
+
+    function closeGlossary() {
+      if (glossaryModalEl) glossaryModalEl.classList.remove('open');
+      glossaryHighlightKey = null;
+    }
+
+    function glossaryMatches(term, query) {
+      if (!query) return true;
+      const haystack = (term.title + ' ' + term.category + ' ' + term.desc + ' ' + term.key).toLowerCase();
+      return query.split(/\s+/).filter(Boolean).every((part) => haystack.includes(part));
+    }
+
+    function highlightText(text, query) {
+      const escaped = escapeHtml(text);
+      const parts = query.split(/\s+/).filter(Boolean);
+      if (!parts.length) return escaped;
+      let out = escaped;
+      for (const part of parts) {
+        const safe = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        out = out.replace(new RegExp('(' + safe + ')', 'gi'), '<mark>$1</mark>');
+      }
+      return out;
+    }
+
+    function renderGlossary() {
+      if (!glossaryBodyEl) return;
+      const query = (glossarySearchEl ? glossarySearchEl.value : '').trim().toLowerCase();
+      let html = '';
+      let shown = 0;
+      for (const [category, terms] of Object.entries(GLOSSARY)) {
+        const entries = Object.entries(terms)
+          .map(([key, term]) => Object.assign({ key, category }, term))
+          .filter((term) => glossaryMatches(term, query));
+        if (!entries.length) continue;
+        html += '<div class="glossary-cat">' + escapeHtml(category) + '</div>';
+        for (const term of entries) {
+          shown++;
+          const highlight = glossaryHighlightKey === term.key ? ' highlight' : '';
+          html += '<div class="glossary-item' + highlight + '" data-term="' + escapeHtml(term.key) + '">' +
+            '<div class="g-title">' + highlightText(term.title, query) + ' <span class="g-tag">' + escapeHtml(term.key) + '</span></div>' +
+            '<div class="g-desc">' + highlightText(term.desc, query) + '</div>' +
+            '</div>';
+        }
+      }
+      if (!shown) {
+        html = '<div class="glossary-empty">No terms match “' + escapeHtml(query) + '”.</div>';
+      }
+      glossaryBodyEl.innerHTML = html;
+    }
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      hideInfoPopover();
+      if (glossaryModalEl && glossaryModalEl.classList.contains('open')) closeGlossary();
+    });
 
     applyUrlParams();
     for (const id of FILTER_IDS) $(id).addEventListener('change', onFilterChange);
