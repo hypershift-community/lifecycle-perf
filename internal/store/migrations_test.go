@@ -1,0 +1,82 @@
+package store
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestMigrationsAreOrderedAndIdempotent(t *testing.T) {
+	wantNames := []string{
+		"001_init.sql",
+		"002_prom_observations.sql",
+		"003_pod_and_teardown.sql",
+		"004_sre_observability.sql",
+	}
+	if len(migrations) != len(wantNames) {
+		t.Fatalf("got %d migrations, want %d", len(migrations), len(wantNames))
+	}
+	for i, want := range wantNames {
+		if got := migrations[i].name; got != want {
+			t.Errorf("migration %d = %q, want %q", i, got, want)
+		}
+		if strings.TrimSpace(migrations[i].sql) == "" {
+			t.Errorf("migration %q has empty SQL", want)
+		}
+		if !strings.Contains(migrations[i].sql, "IF NOT EXISTS") {
+			t.Errorf("migration %q is not idempotent", want)
+		}
+	}
+}
+
+func TestPodAndTeardownMigrationDefinesTablesAndIndexes(t *testing.T) {
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS pod_timings",
+		"UNIQUE (build_id, cluster_name, pod_name)",
+		"idx_pod_timings_component",
+		"idx_pod_timings_build_cluster",
+		"CREATE TABLE IF NOT EXISTS teardown_timings",
+		"UNIQUE (build_id, cluster_name)",
+		"idx_teardown_timings_variant",
+		"idx_teardown_timings_build",
+	} {
+		if !strings.Contains(migration003PodAndTeardownSQL, want) {
+			t.Errorf("003_pod_and_teardown.sql missing %q", want)
+		}
+	}
+}
+
+func TestSREObservabilityMigrationDefinesColumnsIndexesAndViews(t *testing.T) {
+	for _, want := range []string{
+		"ALTER TABLE pod_timings ADD COLUMN IF NOT EXISTS flapped BOOLEAN NOT NULL DEFAULT FALSE",
+		"ALTER TABLE pod_timings ADD COLUMN IF NOT EXISTS restart_reason TEXT NOT NULL DEFAULT ''",
+		"idx_pod_timings_flapped",
+		"idx_pod_timings_build_flapped",
+		"idx_cluster_timings_release",
+		"idx_prow_runs_result_started",
+		"idx_milestone_timings_milestone_transition",
+		"CREATE OR REPLACE VIEW v_run_outcomes",
+		"CREATE OR REPLACE VIEW v_cluster_milestones",
+		"CREATE OR REPLACE VIEW v_phase_durations",
+		"'no_clusters'",
+		"'aborted'",
+		"GREATEST(EXTRACT(EPOCH FROM (phase_end - phase_start)), 0)",
+	} {
+		if !strings.Contains(migration004SREObservabilitySQL, want) {
+			t.Errorf("004_sre_observability.sql missing %q", want)
+		}
+	}
+}
+
+func TestSREObservabilityMigrationIsIdempotent(t *testing.T) {
+	for _, want := range []string{
+		"ADD COLUMN IF NOT EXISTS",
+		"CREATE INDEX IF NOT EXISTS",
+		"DROP VIEW IF EXISTS v_run_outcomes",
+		"DROP VIEW IF EXISTS v_cluster_milestones",
+		"DROP VIEW IF EXISTS v_phase_durations",
+	} {
+		if !strings.Contains(migration004SREObservabilitySQL, want) {
+			t.Errorf("004_sre_observability.sql not idempotent: missing %q", want)
+		}
+	}
+}

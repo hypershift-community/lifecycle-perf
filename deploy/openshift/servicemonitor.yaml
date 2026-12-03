@@ -1,0 +1,19 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: hcp-perf-web
+  namespace: hypershift-lifecycle-perf
+  labels:
+    app: hcp-perf-web
+spec:
+  namespaceSelector:
+    matchNames:
+      - hypershift-lifecycle-perf
+  selector:
+    matchLabels:
+      app: hcp-perf-web
+  endpoints:
+    - port: http
+      path: /metrics
+      scheme: http
+      interval: 60s

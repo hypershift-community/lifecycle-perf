@@ -1,0 +1,1524 @@
+package scraper
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/config"
+	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/gcs"
+	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/parser"
+	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/promdump"
+	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/store"
+)
+
+const testProwBaseURL = "https://prow.ci.openshift.org"
+
+var testJob = config.JobConfig{
+	Name:     "pull-ci-openshift-hypershift-main-e2e-v2-aws",
+	Platform: "aws",
+	Target:   "e2e-v2-aws",
+	JobType:  "presubmit",
+	Branch:   "main",
+}
+
+// gcsPrefixFor builds the bucket-relative prefix the scraper derives from a
+// build's Spyglass link.
+func gcsPrefixFor(buildID string) string {
+	return gcsPrefixForJob(testJob, buildID)
+}
+
+// gcsPrefixForJob is gcsPrefixFor for an arbitrary job. Presubmit build paths
+// embed the job name, so each job's builds live under a distinct prefix.
+func gcsPrefixForJob(job config.JobConfig, buildID string) string {
+	return "pr-logs/pull/openshift_hypershift/10395/" + job.Name + "/" + buildID
+}
+
+// testBuildForJob builds a BuildSummary whose Spyglass link points at buildID
+// inside job's artifact tree.
+func testBuildForJob(job config.JobConfig, buildID string) gcs.BuildSummary {
+	b := testBuild(buildID)
+	b.SpyglassLink = "/view/gs/test-platform-results/" + gcsPrefixForJob(job, buildID)
+	return b
+}
+
+func testBuild(buildID string) gcs.BuildSummary {
+	return gcs.BuildSummary{
+		ID:           buildID,
+		SpyglassLink: "/view/gs/test-platform-results/" + gcsPrefixFor(buildID),
+		Started:      time.Date(2026, time.December, 2, 15, 0, 0, 0, time.UTC),
+		Duration:     int64(35 * time.Minute),
+		Result:       "SUCCESS",
+		Refs: &gcs.ProwRefs{
+			Org:     "openshift",
+			Repo:    "hypershift",
+			BaseRef: "main",
+			BaseSHA: "base-sha-123",
+			Pulls: []gcs.ProwPull{{
+				Number: 10395,
+				Author: "octocat",
+				SHA:    "head-sha-456",
+				Title:  "Add lifecycle metrics",
+			}},
+		},
+	}
+}
+
+func testConfig() config.Config {
+	return config.Config{
+		ProwBaseURL: testProwBaseURL,
+		MaxPages:    3,
+		MaxBuilds:   50,
+		Concurrency: 4,
+		SkipPending: true,
+	}
+}
+
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func dumpBaseFor(prefix, target string) string {
+	return fmt.Sprintf("%s/artifacts/%s/dump/artifacts/", prefix, target)
+}
+
+// listBuildsCall records how the scraper invoked ListRecentBuilds.
+type listBuildsCall struct {
+	jobName   string
+	jobType   string
+	maxPages  int
+	maxBuilds int
+}
+
+// fakeArtifactSource is an in-memory ArtifactSource. Every method is guarded by
+// mu so concurrent scrape workers can share it safely under -race.
+type fakeArtifactSource struct {
+	mu sync.Mutex
+
+	builds         []gcs.BuildSummary
+	buildsErr      error
+	buildsByJob    map[string][]gcs.BuildSummary
+	buildsErrByJob map[string]error
+	prefixes       map[string][]string
+	prefixesErr    map[string]error
+	objects        map[string][]string
+	objectsErr     map[string]error
+	objectData     map[string][]byte
+	objectErr      map[string]error
+
+	listBuildCalls []listBuildsCall
+	prefixCalls    []string
+	fetchCalls     []string
+}
+
+func newFakeArtifactSource() *fakeArtifactSource {
+	return &fakeArtifactSource{
+		buildsByJob:    make(map[string][]gcs.BuildSummary),
+		buildsErrByJob: make(map[string]error),
+		prefixes:       make(map[string][]string),
+		prefixesErr:    make(map[string]error),
+		objects:        make(map[string][]string),
+		objectsErr:     make(map[string]error),
+		objectData:     make(map[string][]byte),
+		objectErr:      make(map[string]error),
+	}
+}
+
+func (f *fakeArtifactSource) ListRecentBuilds(_ context.Context, jobName, jobType string, maxPages, maxBuilds int) ([]gcs.BuildSummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.listBuildCalls = append(f.listBuildCalls, listBuildsCall{
+		jobName:   jobName,
+		jobType:   jobType,
+		maxPages:  maxPages,
+		maxBuilds: maxBuilds,
+	})
+	if err := f.buildsErrByJob[jobName]; err != nil {
+		return nil, err
+	}
+	if builds, ok := f.buildsByJob[jobName]; ok {
+		return append([]gcs.BuildSummary(nil), builds...), nil
+	}
+	if f.buildsErr != nil {
+		return nil, f.buildsErr
+	}
+	return append([]gcs.BuildSummary(nil), f.builds...), nil
+}
+
+func (f *fakeArtifactSource) ListPrefixes(_ context.Context, prefix string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.prefixCalls = append(f.prefixCalls, prefix)
+	if err := f.prefixesErr[prefix]; err != nil {
+		return nil, err
+	}
+	return append([]string(nil), f.prefixes[prefix]...), nil
+}
+
+func (f *fakeArtifactSource) ListObjects(_ context.Context, prefix string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err := f.objectsErr[prefix]; err != nil {
+		return nil, err
+	}
+	return append([]string(nil), f.objects[prefix]...), nil
+}
+
+func (f *fakeArtifactSource) FetchObject(_ context.Context, objectPath string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.fetchCalls = append(f.fetchCalls, objectPath)
+	if err := f.objectErr[objectPath]; err != nil {
+		return nil, err
+	}
+	raw, ok := f.objectData[objectPath]
+	if !ok {
+		return nil, gcs.ErrNotFound
+	}
+	return append([]byte(nil), raw...), nil
+}
+
+func (f *fakeArtifactSource) listBuildCallsSnapshot() []listBuildsCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]listBuildsCall(nil), f.listBuildCalls...)
+}
+
+func (f *fakeArtifactSource) prefixCallsSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.prefixCalls...)
+}
+
+func (f *fakeArtifactSource) fetchCallsSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.fetchCalls...)
+}
+
+// fakeRunStore implements only the scraper's RunStore surface. Embedding the
+// store.Store interface keeps the unused dashboard methods out of the fake
+// while still satisfying the type accepted by New.
+type fakeRunStore struct {
+	store.Store
+
+	mu          sync.Mutex
+	existing    map[string]bool
+	hasBuildErr error
+	saveErr     error
+	promSaveErr error
+	runs        map[string]store.RunRecord
+	clusters    map[string][]parser.ClusterTiming
+	promObs     map[string][]promdump.Observation
+	podTimings  []savedPodTimings
+	teardowns   map[string][]parser.TeardownTiming
+	hasBuildIDs []string
+}
+
+// savedPodTimings records one SavePodTimings call so tests can assert which
+// pods were persisted for which cluster.
+type savedPodTimings struct {
+	buildID     string
+	platform    string
+	variant     string
+	clusterName string
+	pods        []parser.PodTiming
+}
+
+func newFakeRunStore() *fakeRunStore {
+	return &fakeRunStore{
+		existing:  make(map[string]bool),
+		runs:      make(map[string]store.RunRecord),
+		clusters:  make(map[string][]parser.ClusterTiming),
+		promObs:   make(map[string][]promdump.Observation),
+		teardowns: make(map[string][]parser.TeardownTiming),
+	}
+}
+
+func (f *fakeRunStore) HasBuild(_ context.Context, buildID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.hasBuildIDs = append(f.hasBuildIDs, buildID)
+	if f.hasBuildErr != nil {
+		return false, f.hasBuildErr
+	}
+	return f.existing[buildID], nil
+}
+
+func (f *fakeRunStore) SaveRun(_ context.Context, run store.RunRecord, clusters []parser.ClusterTiming) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.saveErr != nil {
+		return f.saveErr
+	}
+	f.runs[run.BuildID] = run
+	f.clusters[run.BuildID] = append([]parser.ClusterTiming(nil), clusters...)
+	return nil
+}
+
+func (f *fakeRunStore) SavePromObservations(_ context.Context, buildID string, obs []promdump.Observation) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.promSaveErr != nil {
+		return f.promSaveErr
+	}
+	f.promObs[buildID] = append([]promdump.Observation(nil), obs...)
+	return nil
+}
+
+func (f *fakeRunStore) SavePodTimings(_ context.Context, buildID, platform, variant, clusterName string, pods []parser.PodTiming) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.podTimings = append(f.podTimings, savedPodTimings{
+		buildID:     buildID,
+		platform:    platform,
+		variant:     variant,
+		clusterName: clusterName,
+		pods:        append([]parser.PodTiming(nil), pods...),
+	})
+	return nil
+}
+
+func (f *fakeRunStore) SaveTeardownTimings(_ context.Context, buildID string, teardowns []parser.TeardownTiming) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.teardowns[buildID] = append([]parser.TeardownTiming(nil), teardowns...)
+	return nil
+}
+
+func (f *fakeRunStore) snapshot() (map[string]store.RunRecord, map[string][]parser.ClusterTiming) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	runs := make(map[string]store.RunRecord, len(f.runs))
+	for k, v := range f.runs {
+		runs[k] = v
+	}
+	clusters := make(map[string][]parser.ClusterTiming, len(f.clusters))
+	for k, v := range f.clusters {
+		clusters[k] = append([]parser.ClusterTiming(nil), v...)
+	}
+	return runs, clusters
+}
+
+func (f *fakeRunStore) hasBuildSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.hasBuildIDs...)
+}
+
+func (f *fakeRunStore) podTimingsSnapshot() []savedPodTimings {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out := make([]savedPodTimings, len(f.podTimings))
+	for i, pt := range f.podTimings {
+		out[i] = pt
+		out[i].pods = append([]parser.PodTiming(nil), pt.pods...)
+	}
+	return out
+}
+
+func (f *fakeRunStore) teardownsSnapshot() map[string][]parser.TeardownTiming {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	out := make(map[string][]parser.TeardownTiming, len(f.teardowns))
+	for k, v := range f.teardowns {
+		out[k] = append([]parser.TeardownTiming(nil), v...)
+	}
+	return out
+}
+
+func (f *fakeRunStore) promObservationsSnapshot() map[string][]promdump.Observation {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	obs := make(map[string][]promdump.Observation, len(f.promObs))
+	for k, v := range f.promObs {
+		obs[k] = append([]promdump.Observation(nil), v...)
+	}
+	return obs
+}
+
+type variantFixture struct {
+	dir  string // dump artifact directory, e.g. "public-114c483186/"
+	name string // HostedCluster and NodePool resource name
+}
+
+// addBuildArtifacts registers one dump directory per variant, each containing a
+// HostedCluster and a NodePool YAML object.
+func addBuildArtifacts(src *fakeArtifactSource, prefix, target string, variants ...variantFixture) {
+	base := dumpBaseFor(prefix, target)
+	for _, v := range variants {
+		dir := v.dir
+		if !strings.HasSuffix(dir, "/") {
+			dir += "/"
+		}
+		variantPrefix := base + dir
+		src.prefixes[base] = append(src.prefixes[base], variantPrefix)
+
+		resPrefix := variantPrefix + "namespaces/clusters/hypershift.openshift.io/"
+		hcObj := resPrefix + "clusters/hostedclusters/hypershift.openshift.io/" + v.name + ".yaml"
+		npObj := resPrefix + "clusters/nodepools/hypershift.openshift.io/" + v.name + ".yaml"
+		src.objects[resPrefix] = append(src.objects[resPrefix], hcObj, npObj)
+		src.objectData[hcObj] = hostedClusterYAML(v.name)
+		src.objectData[npObj] = nodePoolYAML(v.name)
+	}
+}
+
+func hostedClusterYAML(name string) []byte {
+	return []byte(fmt.Sprintf(`
+metadata:
+  name: %s
+  namespace: clusters
+  creationTimestamp: "2026-12-02T15:24:28Z"
+spec:
+  controllerAvailabilityPolicy: SingleReplica
+  platform:
+    type: Azure
+status:
+  conditions:
+  - type: InfrastructureReady
+    status: "True"
+    lastTransitionTime: "2026-12-02T15:25:48Z"
+  - type: Available
+    status: "True"
+    lastTransitionTime: "2026-12-02T15:32:41Z"
+  version:
+    history:
+    - state: Completed
+      startedTime: "2026-12-02T15:29:46Z"
+      completionTime: "2026-12-02T15:37:46Z"
+      version: "5.2.0"
+  controlPlaneVersion:
+    history:
+    - state: Completed
+      startedTime: "2026-12-02T15:24:32Z"
+      completionTime: "2026-12-02T15:34:02Z"
+      version: "5.2.0"
+`, name))
+}
+
+func nodePoolYAML(name string) []byte {
+	return []byte(fmt.Sprintf(`
+metadata:
+  name: %s
+  namespace: clusters
+  creationTimestamp: "2026-12-02T15:24:28Z"
+spec:
+  clusterName: %s
+  replicas: 2
+status:
+  conditions:
+  - type: AllMachinesReady
+    status: "True"
+    lastTransitionTime: "2026-12-02T15:34:21Z"
+  - type: Ready
+    status: "True"
+    lastTransitionTime: "2026-12-02T15:34:21Z"
+`, name, name))
+}
+
+func requireFloatPtr(t *testing.T, name string, got *float64, want float64) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("%s = nil, want %v", name, want)
+	}
+	if *got != want {
+		t.Errorf("%s = %v, want %v", name, *got, want)
+	}
+}
+
+func requireMilestone(t *testing.T, ct parser.ClusterTiming, kind, milestone string) {
+	t.Helper()
+	for _, m := range ct.Milestones {
+		if m.ResourceKind == kind && m.Milestone == milestone {
+			return
+		}
+	}
+	t.Errorf("cluster %s: missing milestone %s/%s", ct.ClusterName, kind, milestone)
+}
+
+func TestScrapeJobSkipsPendingBuilds(t *testing.T) {
+	ctx := context.Background()
+	pending := testBuild("pending-1")
+	pending.Result = "pending" // Prow casing varies; the match is case-insensitive.
+
+	t.Run("skipPendingEnabled", func(t *testing.T) {
+		src := newFakeArtifactSource()
+		src.builds = []gcs.BuildSummary{pending}
+		st := newFakeRunStore()
+
+		stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(ctx, testJob)
+		if err != nil {
+			t.Fatalf("ScrapeJob returned error: %v", err)
+		}
+		if stats.Discovered != 1 || stats.Skipped != 1 || stats.Scraped != 0 {
+			t.Errorf("stats = %+v, want Discovered=1 Skipped=1 Scraped=0", stats)
+		}
+		if calls := src.prefixCallsSnapshot(); len(calls) != 0 {
+			t.Errorf("pending build triggered %d GCS list calls, want 0", len(calls))
+		}
+		if runs, _ := st.snapshot(); len(runs) != 0 {
+			t.Errorf("saved %d runs for a pending build, want 0", len(runs))
+		}
+	})
+
+	t.Run("skipPendingDisabled", func(t *testing.T) {
+		src := newFakeArtifactSource()
+		src.builds = []gcs.BuildSummary{pending}
+		st := newFakeRunStore()
+		cfg := testConfig()
+		cfg.SkipPending = false
+
+		stats, err := New(src, st, cfg, testLogger()).ScrapeJob(ctx, testJob)
+		if err != nil {
+			t.Fatalf("ScrapeJob returned error: %v", err)
+		}
+		if stats.Skipped != 0 || stats.Scraped != 1 {
+			t.Errorf("stats = %+v, want Skipped=0 Scraped=1", stats)
+		}
+		runs, _ := st.snapshot()
+		if len(runs) != 1 {
+			t.Errorf("saved %d runs, want 1", len(runs))
+		}
+	})
+}
+
+func TestScrapeJobSkipsAlreadyScrapedBuilds(t *testing.T) {
+	const buildID = "build-done"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	st := newFakeRunStore()
+	st.existing[buildID] = true
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Discovered != 1 || stats.Skipped != 1 || stats.Scraped != 0 {
+		t.Errorf("stats = %+v, want Discovered=1 Skipped=1 Scraped=0", stats)
+	}
+	if calls := src.prefixCallsSnapshot(); len(calls) != 0 {
+		t.Errorf("already-scraped build triggered %d GCS list calls, want 0", len(calls))
+	}
+	if runs, _ := st.snapshot(); len(runs) != 0 {
+		t.Errorf("saved %d runs for an already-scraped build, want 0", len(runs))
+	}
+	if ids := st.hasBuildSnapshot(); len(ids) != 1 || ids[0] != buildID {
+		t.Errorf("HasBuild calls = %v, want [%s]", ids, buildID)
+	}
+}
+
+func TestScrapeJobSkipsBuildWithoutGCSPrefix(t *testing.T) {
+	build := testBuild("build-no-link")
+	build.SpyglassLink = "https://example.com/not-a-spyglass-link"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{build}
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Skipped != 1 || stats.Scraped != 0 {
+		t.Errorf("stats = %+v, want Skipped=1 Scraped=0", stats)
+	}
+	if ids := st.hasBuildSnapshot(); len(ids) != 0 {
+		t.Errorf("HasBuild calls = %v, want none for a build without a GCS prefix", ids)
+	}
+}
+
+func TestScrapeJobScrapesMultiVariantBuild(t *testing.T) {
+	const buildID = "build-multi"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: "public-a9258745dd"},
+		variantFixture{dir: "oauth-lb-private-a9258745dd/", name: "oauth-lb-private-a9258745dd"},
+	)
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Discovered != 1 || stats.Scraped != 1 || stats.Clusters != 2 || stats.Skipped != 0 || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Discovered=1 Scraped=1 Clusters=2 Skipped=0 Failed=0", stats)
+	}
+
+	calls := src.listBuildCallsSnapshot()
+	if len(calls) != 1 {
+		t.Fatalf("ListRecentBuilds calls = %d, want 1", len(calls))
+	}
+	if calls[0].jobName != testJob.Name || calls[0].jobType != testJob.JobType {
+		t.Errorf("ListRecentBuilds args = %+v, want job %q type %q", calls[0], testJob.Name, testJob.JobType)
+	}
+	if calls[0].maxPages != 3 || calls[0].maxBuilds != 50 {
+		t.Errorf("ListRecentBuilds limits = %d pages/%d builds, want 3/50", calls[0].maxPages, calls[0].maxBuilds)
+	}
+
+	runs, clustersByBuild := st.snapshot()
+	rec, ok := runs[buildID]
+	if !ok {
+		t.Fatalf("no run saved for build %s", buildID)
+	}
+	if rec.BuildID != buildID || rec.JobName != testJob.Name || rec.JobType != testJob.JobType {
+		t.Errorf("run identity = %+v, want build %s job %s type %s", rec, buildID, testJob.Name, testJob.JobType)
+	}
+	if rec.Platform != testJob.Platform || rec.Branch != testJob.Branch || rec.Result != "SUCCESS" {
+		t.Errorf("run metadata = platform %q branch %q result %q, want %q/%q/SUCCESS",
+			rec.Platform, rec.Branch, rec.Result, testJob.Platform, testJob.Branch)
+	}
+	if want := time.Date(2026, time.December, 2, 15, 0, 0, 0, time.UTC); !rec.StartedAt.Equal(want) {
+		t.Errorf("StartedAt = %v, want %v", rec.StartedAt, want)
+	}
+	if rec.DurationSeconds != 2100 {
+		t.Errorf("DurationSeconds = %v, want 2100", rec.DurationSeconds)
+	}
+	if want := testProwBaseURL + "/view/gs/test-platform-results/" + gcsPrefixFor(buildID); rec.SpyglassURL != want {
+		t.Errorf("SpyglassURL = %q, want %q", rec.SpyglassURL, want)
+	}
+	if rec.GCSPrefix != gcsPrefixFor(buildID) {
+		t.Errorf("GCSPrefix = %q, want %q", rec.GCSPrefix, gcsPrefixFor(buildID))
+	}
+	if rec.ClusterCount != 2 {
+		t.Errorf("ClusterCount = %d, want 2", rec.ClusterCount)
+	}
+	if rec.BaseSHA != "base-sha-123" || rec.HeadSHA != "head-sha-456" {
+		t.Errorf("SHAs = base %q head %q, want base-sha-123/head-sha-456", rec.BaseSHA, rec.HeadSHA)
+	}
+	if rec.PRNumber == nil || *rec.PRNumber != 10395 {
+		t.Fatalf("PRNumber = %v, want 10395", rec.PRNumber)
+	}
+	if rec.PRAuthor != "octocat" || rec.PRTitle != "Add lifecycle metrics" {
+		t.Errorf("PR metadata = author %q title %q", rec.PRAuthor, rec.PRTitle)
+	}
+
+	clusters := clustersByBuild[buildID]
+	if len(clusters) != 2 {
+		t.Fatalf("saved %d clusters, want 2", len(clusters))
+	}
+	sort.Slice(clusters, func(i, j int) bool { return clusters[i].Variant < clusters[j].Variant })
+
+	want := []struct {
+		variant string
+		name    string
+	}{
+		{variant: "oauth-lb-private", name: "oauth-lb-private-a9258745dd"},
+		{variant: "public", name: "public-a9258745dd"},
+	}
+	for i, w := range want {
+		ct := clusters[i]
+		if ct.Variant != w.variant {
+			t.Errorf("cluster[%d].Variant = %q, want %q", i, ct.Variant, w.variant)
+		}
+		if ct.ClusterName != w.name {
+			t.Errorf("cluster[%d].ClusterName = %q, want %q", i, ct.ClusterName, w.name)
+		}
+		if ct.Platform != "azure" {
+			t.Errorf("cluster[%d].Platform = %q, want azure", i, ct.Platform)
+		}
+		if wantCreated := time.Date(2026, time.December, 2, 15, 24, 28, 0, time.UTC); !ct.CreationTime.Equal(wantCreated) {
+			t.Errorf("cluster[%d].CreationTime = %v, want %v", i, ct.CreationTime, wantCreated)
+		}
+		requireFloatPtr(t, fmt.Sprintf("cluster[%d].InitialVersionReadySec", i), ct.InitialVersionReadySec, 798)
+		requireFloatPtr(t, fmt.Sprintf("cluster[%d].ControlPlaneReadySec", i), ct.ControlPlaneReadySec, 574)
+		requireFloatPtr(t, fmt.Sprintf("cluster[%d].NodePoolReadySec", i), ct.NodePoolReadySec, 593)
+		requireMilestone(t, ct, "HostedCluster", "InitialVersionRollout")
+		requireMilestone(t, ct, "NodePool", "Ready")
+		requireMilestone(t, ct, "HostedCluster", "Available")
+	}
+
+	if fetched := len(src.fetchCallsSnapshot()); fetched != 6 {
+		t.Errorf("FetchObject calls = %d, want 6 (one HostedCluster + one NodePool per variant, the destroy-guests probe, and the metrics dump probe)", fetched)
+	}
+}
+
+func TestScrapeJobMissingDumpDirectory(t *testing.T) {
+	const buildID = "build-no-dump"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	src.prefixesErr[dumpBaseFor(gcsPrefixFor(buildID), testJob.Target)] = gcs.ErrNotFound
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error for a missing dump directory: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Clusters != 0 || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Scraped=1 Clusters=0 Failed=0", stats)
+	}
+
+	runs, clustersByBuild := st.snapshot()
+	rec, ok := runs[buildID]
+	if !ok {
+		t.Fatalf("run %s was not recorded despite a missing dump directory", buildID)
+	}
+	if rec.ClusterCount != 0 {
+		t.Errorf("ClusterCount = %d, want 0", rec.ClusterCount)
+	}
+	if len(clustersByBuild[buildID]) != 0 {
+		t.Errorf("saved %d clusters, want 0", len(clustersByBuild[buildID]))
+	}
+}
+
+func TestScrapeJobCountsFailedBuilds(t *testing.T) {
+	const buildID = "build-broken"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	src.prefixesErr[dumpBaseFor(gcsPrefixFor(buildID), testJob.Target)] = errors.New("gcs unavailable")
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Failed != 1 || stats.Scraped != 0 || stats.Clusters != 0 {
+		t.Errorf("stats = %+v, want Failed=1 Scraped=0 Clusters=0", stats)
+	}
+	if runs, _ := st.snapshot(); len(runs) != 0 {
+		t.Errorf("saved %d runs for a failed build, want 0", len(runs))
+	}
+}
+
+func TestScrapeJobCountsSaveFailures(t *testing.T) {
+	const buildID = "build-save-fails"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	st := newFakeRunStore()
+	st.saveErr = errors.New("database unavailable")
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Failed != 1 || stats.Scraped != 0 {
+		t.Errorf("stats = %+v, want Failed=1 Scraped=0", stats)
+	}
+}
+
+func TestScrapeJobReturnsListBuildsError(t *testing.T) {
+	src := newFakeArtifactSource()
+	src.buildsErr = errors.New("prow unavailable")
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err == nil {
+		t.Fatal("ScrapeJob returned nil error, want build-listing failure")
+	}
+	if stats.Discovered != 0 {
+		t.Errorf("Discovered = %d, want 0", stats.Discovered)
+	}
+}
+
+func TestScrapeJobConcurrentWorkers(t *testing.T) {
+	const (
+		buildCount = 24
+		workers    = 8
+	)
+
+	src := newFakeArtifactSource()
+	for i := 0; i < buildCount; i++ {
+		buildID := fmt.Sprintf("build-%02d", i)
+		src.builds = append(src.builds, testBuild(buildID))
+		addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+			variantFixture{dir: "public-114c483186/", name: "public-" + buildID},
+		)
+	}
+	st := newFakeRunStore()
+	cfg := testConfig()
+	cfg.Concurrency = workers
+
+	stats, err := New(src, st, cfg, testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Discovered != buildCount || stats.Scraped != buildCount || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Discovered=%d Scraped=%d Failed=0", stats, buildCount, buildCount)
+	}
+	if stats.Clusters != buildCount {
+		t.Errorf("Clusters = %d, want %d", stats.Clusters, buildCount)
+	}
+
+	runs, clustersByBuild := st.snapshot()
+	if len(runs) != buildCount {
+		t.Fatalf("saved %d runs, want %d", len(runs), buildCount)
+	}
+	for i := 0; i < buildCount; i++ {
+		buildID := fmt.Sprintf("build-%02d", i)
+		rec, ok := runs[buildID]
+		if !ok {
+			t.Errorf("run %s was not saved", buildID)
+			continue
+		}
+		if rec.ClusterCount != 1 || len(clustersByBuild[buildID]) != 1 {
+			t.Errorf("run %s recorded %d clusters (%d saved), want 1", buildID, rec.ClusterCount, len(clustersByBuild[buildID]))
+		}
+		if got := clustersByBuild[buildID][0].ClusterName; got != "public-"+buildID {
+			t.Errorf("run %s cluster name = %q, want public-%s", buildID, got, buildID)
+		}
+	}
+}
+
+// gzippedQueryRange builds a gzip-compressed Prometheus query_range response
+// carrying one tracked series per lifecycle gauge.
+func gzippedQueryRange(t *testing.T) []byte {
+	t.Helper()
+
+	payload := []byte(`{
+		"status": "success",
+		"data": {
+			"resultType": "matrix",
+			"result": [
+				{
+					"metric": {
+						"__name__": "hypershift_cluster_waiting_initial_availability_duration_seconds",
+						"namespace": "clusters",
+						"name": "public-a9258745dd"
+					},
+					"values": [[1700000000, "120"], [1700000060, "300.5"]]
+				},
+				{
+					"metric": {
+						"__name__": "hypershift_cluster_initial_rolling_out_duration_seconds",
+						"namespace": "clusters",
+						"name": "public-a9258745dd"
+					},
+					"values": [[1700000000, "42"]]
+				}
+			]
+		}
+	}`)
+
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(payload); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestScrapeJobWithoutPrometheusMetricsDump(t *testing.T) {
+	const buildID = "build-no-prom-dump"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: "public-a9258745dd"},
+	)
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error for a missing metrics dump: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Scraped=1 Failed=0", stats)
+	}
+
+	if runs, _ := st.snapshot(); len(runs) != 1 {
+		t.Errorf("saved %d runs, want 1", len(runs))
+	}
+	if obs := st.promObservationsSnapshot()[buildID]; len(obs) != 0 {
+		t.Errorf("saved %d prom observations for a missing metrics dump, want 0", len(obs))
+	}
+
+	wantObj := promMetricsObjectPath(gcsPrefixFor(buildID), testJob.Target)
+	found := false
+	for _, obj := range src.fetchCallsSnapshot() {
+		if obj == wantObj {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("scraper did not probe metrics dump %q", wantObj)
+	}
+}
+
+func TestScrapeJobImportsPrometheusMetricsDump(t *testing.T) {
+	const buildID = "build-prom-dump"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: "public-a9258745dd"},
+	)
+	src.objectData[promMetricsObjectPath(gcsPrefixFor(buildID), testJob.Target)] = gzippedQueryRange(t)
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Scraped=1 Failed=0", stats)
+	}
+
+	obs := st.promObservationsSnapshot()[buildID]
+	if len(obs) != 2 {
+		t.Fatalf("saved %d prom observations, want 2", len(obs))
+	}
+
+	byMetric := make(map[string]promdump.Observation, len(obs))
+	for _, o := range obs {
+		byMetric[o.MetricName] = o
+	}
+
+	available, ok := byMetric["hypershift_cluster_waiting_initial_availability_duration_seconds"]
+	if !ok {
+		t.Fatalf("missing availability observation, got metrics %v", byMetric)
+	}
+	if available.ValueSeconds != 300.5 {
+		t.Errorf("availability ValueSeconds = %v, want 300.5 (max sample)", available.ValueSeconds)
+	}
+	if want := time.Unix(1700000060, 0).UTC(); !available.ObservedAt.Equal(want) {
+		t.Errorf("availability ObservedAt = %v, want %v", available.ObservedAt, want)
+	}
+	if available.Condition != "Available" || available.ResourceKind != "HostedCluster" {
+		t.Errorf("availability condition/kind = %q/%q, want Available/HostedCluster", available.Condition, available.ResourceKind)
+	}
+
+	rollout, ok := byMetric["hypershift_cluster_initial_rolling_out_duration_seconds"]
+	if !ok {
+		t.Fatalf("missing initial rollout observation, got metrics %v", byMetric)
+	}
+	if rollout.ValueSeconds != 42 {
+		t.Errorf("rollout ValueSeconds = %v, want 42", rollout.ValueSeconds)
+	}
+	if rollout.Condition != "InitialVersionRollout" || rollout.ResourceKind != "HostedCluster" {
+		t.Errorf("rollout condition/kind = %q/%q, want InitialVersionRollout/HostedCluster", rollout.Condition, rollout.ResourceKind)
+	}
+
+	for _, o := range obs {
+		if o.ClusterNamespace != "clusters" {
+			t.Errorf("%s ClusterNamespace = %q, want clusters", o.MetricName, o.ClusterNamespace)
+		}
+		if o.ClusterName != "public-a9258745dd" {
+			t.Errorf("%s ClusterName = %q, want public-a9258745dd", o.MetricName, o.ClusterName)
+		}
+		if o.Variant != "public" {
+			t.Errorf("%s Variant = %q, want public", o.MetricName, o.Variant)
+		}
+	}
+}
+
+// addPodArtifacts registers control-plane pod YAMLs under a variant's cluster
+// pod directory. Only objects in podYAMLs are recorded; callers pick which pods
+// exist so filtering can be exercised.
+func addPodArtifacts(src *fakeArtifactSource, prefix, target, dumpDir, clusterName string, podYAMLs map[string]string) {
+	base := dumpBaseFor(prefix, target)
+	if !strings.HasSuffix(dumpDir, "/") {
+		dumpDir += "/"
+	}
+	podPrefix := base + dumpDir + "namespaces/clusters-" + clusterName + "/core/pods/"
+	for name, raw := range podYAMLs {
+		obj := podPrefix + name + ".yaml"
+		src.objects[podPrefix] = append(src.objects[podPrefix], obj)
+		src.objectData[obj] = []byte(raw)
+	}
+}
+
+// podYAML is a minimal core/v1 Pod dump with the fields ParsePodTiming reads.
+func podYAML(name string) string {
+	return fmt.Sprintf(`
+metadata:
+  name: %s
+  namespace: clusters-public-a9258745dd
+  creationTimestamp: "2026-12-02T15:24:30Z"
+  labels:
+    app: %s
+status:
+  conditions:
+  - type: PodScheduled
+    status: "True"
+    lastTransitionTime: "2026-12-02T15:24:35Z"
+  - type: Ready
+    status: "True"
+    lastTransitionTime: "2026-12-02T15:26:30Z"
+`, name, name)
+}
+
+func TestScrapeJobCollectsControlPlanePodTimings(t *testing.T) {
+	const buildID = "build-pods"
+	const clusterName = "public-a9258745dd"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: clusterName},
+	)
+	addPodArtifacts(src, gcsPrefixFor(buildID), testJob.Target, "public-114c483186/", clusterName, map[string]string{
+		"kube-apiserver-abc":  podYAML("kube-apiserver-abc"),
+		"etcd-0":              podYAML("etcd-0"),
+		"some-catalog-pod-zz": podYAML("some-catalog-pod-zz"),
+	})
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Scraped=1 Failed=0", stats)
+	}
+	if stats.PodTimings != 2 {
+		t.Errorf("PodTimings = %d, want 2 tracked pods", stats.PodTimings)
+	}
+
+	saved := st.podTimingsSnapshot()
+	if len(saved) != 1 {
+		t.Fatalf("SavePodTimings calls = %d, want 1", len(saved))
+	}
+	call := saved[0]
+	if call.buildID != buildID || call.variant != "public" || call.clusterName != clusterName {
+		t.Errorf("SavePodTimings identity = %+v, want build %s variant public cluster %s", call, buildID, clusterName)
+	}
+	if call.platform != testJob.Platform {
+		t.Errorf("SavePodTimings platform = %q, want %q", call.platform, testJob.Platform)
+	}
+
+	got := make(map[string]parser.PodTiming, len(call.pods))
+	for _, pod := range call.pods {
+		got[pod.PodName] = pod
+	}
+	if len(got) != 2 {
+		t.Fatalf("saved %d pods, want 2: %v", len(got), got)
+	}
+	if _, ok := got["some-catalog-pod-zz"]; ok {
+		t.Errorf("untracked pod was scraped: %v", got)
+	}
+	apiserver, ok := got["kube-apiserver-abc"]
+	if !ok {
+		t.Fatalf("tracked kube-apiserver pod missing: %v", got)
+	}
+	if apiserver.Component != "kube-apiserver" {
+		t.Errorf("component = %q, want kube-apiserver", apiserver.Component)
+	}
+	if apiserver.ScheduledSec == nil || *apiserver.ScheduledSec != 5 {
+		t.Errorf("ScheduledSec = %v, want 5", apiserver.ScheduledSec)
+	}
+	if apiserver.ReadySec == nil || *apiserver.ReadySec != 120 {
+		t.Errorf("ReadySec = %v, want 120", apiserver.ReadySec)
+	}
+
+	// Pod timings are persisted only after SaveRun created the build's run row.
+	if runs, _ := st.snapshot(); len(runs) != 1 {
+		t.Errorf("saved %d runs, want 1", len(runs))
+	}
+}
+
+func TestScrapeJobCollectsTeardownTimings(t *testing.T) {
+	const buildID = "build-teardown"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: "public-a9258745dd"},
+	)
+	src.objectData[destroyGuestsLogPath(gcsPrefixFor(buildID), testJob.Target)] = []byte(strings.Join([]string{
+		`{"ts":"2026-12-02T16:00:00Z","msg":"Deleting hosted cluster","namespace":"clusters","name":"public-a9258745dd"}`,
+		`{"ts":"2026-12-02T16:05:00Z","msg":"Destroying infrastructure","namespace":"clusters","name":"public-a9258745dd"}`,
+		`{"ts":"2026-12-02T16:10:00Z","msg":"Successfully destroyed cluster and infrastructure","namespace":"clusters","name":"public-a9258745dd"}`,
+	}, "\n"))
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Scraped=1 Failed=0", stats)
+	}
+	if stats.Teardowns != 1 {
+		t.Errorf("Teardowns = %d, want 1", stats.Teardowns)
+	}
+
+	teardowns := st.teardownsSnapshot()[buildID]
+	if len(teardowns) != 1 {
+		t.Fatalf("saved %d teardowns, want 1", len(teardowns))
+	}
+	td := teardowns[0]
+	if td.ClusterName != "public-a9258745dd" {
+		t.Errorf("teardown ClusterName = %q, want public-a9258745dd", td.ClusterName)
+	}
+	if td.Platform != testJob.Platform || td.Variant != "public" {
+		t.Errorf("teardown platform/variant = %q/%q, want %q/public", td.Platform, td.Variant, testJob.Platform)
+	}
+	requireFloatPtr(t, "teardown.HCDestroySec", td.HCDestroySec, 300)
+	requireFloatPtr(t, "teardown.InfraDestroySec", td.InfraDestroySec, 300)
+	requireFloatPtr(t, "teardown.TotalDestroySec", td.TotalDestroySec, 600)
+	if !td.Succeeded {
+		t.Errorf("teardown Succeeded = false, want true")
+	}
+}
+
+func TestScrapeJobRescrapeProcessesExistingBuilds(t *testing.T) {
+	const buildID = "build-existing"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: "public-a9258745dd"},
+	)
+	st := newFakeRunStore()
+	st.existing[buildID] = true
+
+	sc := New(src, st, testConfig(), testLogger())
+	sc.SetRescrape(true)
+	stats, err := sc.ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Discovered != 1 || stats.Skipped != 0 || stats.Scraped != 1 || stats.Clusters != 1 {
+		t.Errorf("stats = %+v, want Discovered=1 Skipped=0 Scraped=1 Clusters=1", stats)
+	}
+	if ids := st.hasBuildSnapshot(); len(ids) != 0 {
+		t.Errorf("HasBuild calls = %v, want none when rescraping", ids)
+	}
+	if runs, _ := st.snapshot(); len(runs) != 1 {
+		t.Errorf("saved %d runs on rescrape, want 1", len(runs))
+	}
+}
+
+var testAzureJob = config.JobConfig{
+	Name:     "pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed",
+	Platform: "azure",
+	Target:   "e2e-v2-azure-self-managed",
+	JobType:  "presubmit",
+	Branch:   "main",
+}
+
+// rendezvousSource is a fakeArtifactSource whose first ListPrefixes calls for
+// build dump directories block until `want` builds are in flight at once. Every
+// build scrape starts with that call, so reaching the rendezvous proves builds
+// from multiple jobs are being scraped concurrently.
+type rendezvousSource struct {
+	*fakeArtifactSource
+	want    int
+	timeout time.Duration
+
+	mu          sync.Mutex
+	arrived     []string
+	inFlight    int
+	maxInFlight int
+	timedOut    bool
+	opened      chan struct{}
+	once        sync.Once
+}
+
+func newRendezvousSource(want int) *rendezvousSource {
+	return &rendezvousSource{
+		fakeArtifactSource: newFakeArtifactSource(),
+		want:               want,
+		timeout:            10 * time.Second,
+		opened:             make(chan struct{}),
+	}
+}
+
+func (r *rendezvousSource) ListPrefixes(ctx context.Context, prefix string) ([]string, error) {
+	if strings.HasSuffix(prefix, "/dump/artifacts/") {
+		r.arrive(ctx, prefix)
+	}
+	return r.fakeArtifactSource.ListPrefixes(ctx, prefix)
+}
+
+func (r *rendezvousSource) arrive(ctx context.Context, prefix string) {
+	r.mu.Lock()
+	r.arrived = append(r.arrived, prefix)
+	r.inFlight++
+	if r.inFlight > r.maxInFlight {
+		r.maxInFlight = r.inFlight
+	}
+	if r.inFlight >= r.want {
+		r.once.Do(func() { close(r.opened) })
+	}
+	r.mu.Unlock()
+
+	select {
+	case <-r.opened:
+	case <-ctx.Done():
+		r.mu.Lock()
+		r.timedOut = true
+		r.mu.Unlock()
+	case <-time.After(r.timeout):
+		r.mu.Lock()
+		r.timedOut = true
+		r.mu.Unlock()
+	}
+
+	r.mu.Lock()
+	r.inFlight--
+	r.mu.Unlock()
+}
+
+func (r *rendezvousSource) gate() (arrived []string, maxInFlight int, timedOut bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.arrived...), r.maxInFlight, r.timedOut
+}
+
+func TestScrapeJobsScrapesJobsConcurrently(t *testing.T) {
+	jobs := []config.JobConfig{testJob, testAzureJob}
+	buildsPerJob := 2
+
+	src := newRendezvousSource(2)
+	for _, job := range jobs {
+		for i := 0; i < buildsPerJob; i++ {
+			buildID := fmt.Sprintf("%s-build-%d", job.Platform, i)
+			src.buildsByJob[job.Name] = append(src.buildsByJob[job.Name], testBuildForJob(job, buildID))
+			addBuildArtifacts(src.fakeArtifactSource, gcsPrefixForJob(job, buildID), job.Target,
+				variantFixture{dir: "public-114c483186/", name: "public-" + buildID},
+			)
+		}
+	}
+	st := newFakeRunStore()
+	cfg := testConfig()
+	cfg.Concurrency = 2
+
+	stats, err := New(src, st, cfg, testLogger()).ScrapeJobs(context.Background(), jobs)
+	if err != nil {
+		t.Fatalf("ScrapeJobs returned error: %v", err)
+	}
+
+	want := RunStats{Discovered: 4, Scraped: 4, Clusters: 4}
+	if stats != want {
+		t.Errorf("stats = %+v, want %+v", stats, want)
+	}
+
+	runs, _ := st.snapshot()
+	if len(runs) != buildsPerJob*len(jobs) {
+		t.Fatalf("saved %d runs, want %d", len(runs), buildsPerJob*len(jobs))
+	}
+	for _, job := range jobs {
+		for i := 0; i < buildsPerJob; i++ {
+			buildID := fmt.Sprintf("%s-build-%d", job.Platform, i)
+			if _, ok := runs[buildID]; !ok {
+				t.Errorf("%s build %s was not saved", job.Platform, buildID)
+			}
+		}
+	}
+
+	arrived, maxInFlight, timedOut := src.gate()
+	if timedOut {
+		t.Fatalf("builds never reached the shared worker pool concurrently: %v", arrived)
+	}
+	if maxInFlight != 2 {
+		t.Errorf("max in-flight builds = %d, want 2 (bounded by concurrency)", maxInFlight)
+	}
+	if len(arrived) < 2 {
+		t.Fatalf("arrived = %v, want at least 2 builds", arrived)
+	}
+	// Round-robin interleaving means the first builds queued for each job are
+	// handed to the pool at the same time, so the first pair spans both jobs.
+	first, second := arrived[0], arrived[1]
+	if !(strings.Contains(first, testJob.Name) && strings.Contains(second, testAzureJob.Name)) &&
+		!(strings.Contains(first, testAzureJob.Name) && strings.Contains(second, testJob.Name)) {
+		t.Errorf("first concurrent builds = %q, %q, want one from each job", first, second)
+	}
+
+	calls := src.listBuildCallsSnapshot()
+	if len(calls) != len(jobs) {
+		t.Errorf("ListRecentBuilds calls = %d, want %d (one per job)", len(calls), len(jobs))
+	}
+}
+
+func TestScrapeJobsIsolatesListBuildErrors(t *testing.T) {
+	jobs := []config.JobConfig{testJob, testAzureJob}
+	const azureBuilds = 2
+
+	src := newFakeArtifactSource()
+	src.buildsErrByJob[testJob.Name] = errors.New("prow unavailable")
+	for i := 0; i < azureBuilds; i++ {
+		buildID := fmt.Sprintf("azure-build-%d", i)
+		src.buildsByJob[testAzureJob.Name] = append(src.buildsByJob[testAzureJob.Name], testBuildForJob(testAzureJob, buildID))
+		addBuildArtifacts(src, gcsPrefixForJob(testAzureJob, buildID), testAzureJob.Target,
+			variantFixture{dir: "public-114c483186/", name: "public-" + buildID},
+		)
+	}
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJobs(context.Background(), jobs)
+	if err != nil {
+		t.Fatalf("ScrapeJobs returned error, want per-job isolation: %v", err)
+	}
+	want := RunStats{Discovered: azureBuilds, Scraped: azureBuilds, Clusters: azureBuilds}
+	if stats != want {
+		t.Errorf("stats = %+v, want %+v", stats, want)
+	}
+
+	runs, _ := st.snapshot()
+	if len(runs) != azureBuilds {
+		t.Fatalf("saved %d runs, want %d", len(runs), azureBuilds)
+	}
+	for i := 0; i < azureBuilds; i++ {
+		buildID := fmt.Sprintf("azure-build-%d", i)
+		if _, ok := runs[buildID]; !ok {
+			t.Errorf("build %s from the healthy job was not saved", buildID)
+		}
+	}
+
+	listed := make(map[string]bool)
+	for _, call := range src.listBuildCallsSnapshot() {
+		listed[call.jobName] = true
+	}
+	for _, job := range jobs {
+		if !listed[job.Name] {
+			t.Errorf("ListRecentBuilds was not attempted for %s", job.Name)
+		}
+	}
+}
+
+func TestInterleaveTasksRoundRobin(t *testing.T) {
+	pending := func(ids ...string) []gcs.BuildSummary {
+		builds := make([]gcs.BuildSummary, 0, len(ids))
+		for _, id := range ids {
+			builds = append(builds, testBuild(id))
+		}
+		return builds
+	}
+	discoveries := []jobDiscovery{
+		{job: testJob, pending: pending("aws-1", "aws-2", "aws-3")},
+		{job: testAzureJob, pending: pending("azure-1", "azure-2")},
+	}
+
+	tasks := interleaveTasks(discoveries)
+
+	wantIDs := []string{"aws-1", "azure-1", "aws-2", "azure-2", "aws-3"}
+	wantIdx := []int{0, 1, 0, 1, 0}
+	if len(tasks) != len(wantIDs) {
+		t.Fatalf("interleaved %d tasks, want %d", len(tasks), len(wantIDs))
+	}
+	for i, task := range tasks {
+		if task.build.ID != wantIDs[i] {
+			t.Errorf("task %d build = %s, want %s", i, task.build.ID, wantIDs[i])
+		}
+		if task.jobIdx != wantIdx[i] {
+			t.Errorf("task %d jobIdx = %d, want %d", i, task.jobIdx, wantIdx[i])
+		}
+	}
+}
+
+// podYAMLCreated is podYAML parameterized by creation time and a pre-indented
+// block of container statuses, so flap-marking and restart-reason tests can
+// describe exactly what the pod dump contained.
+func podYAMLCreated(t *testing.T, name, created, containerStatuses string) string {
+	t.Helper()
+	ts, err := time.Parse(time.RFC3339, created)
+	if err != nil {
+		t.Fatalf("parse creation time %q: %v", created, err)
+	}
+	statuses := ""
+	if containerStatuses != "" {
+		statuses = "  containerStatuses:\n" + containerStatuses
+	}
+	return fmt.Sprintf(`
+metadata:
+  name: %s
+  namespace: clusters-public-a9258745dd
+  creationTimestamp: %q
+  labels:
+    app: %s
+status:
+  conditions:
+  - type: PodScheduled
+    status: "True"
+    lastTransitionTime: %q
+  - type: Initialized
+    status: "True"
+    lastTransitionTime: %q
+  - type: Ready
+    status: "True"
+    lastTransitionTime: %q
+%s`, name, created, name,
+		ts.Add(5*time.Second).Format(time.RFC3339),
+		ts.Add(10*time.Second).Format(time.RFC3339),
+		ts.Add(2*time.Minute).Format(time.RFC3339),
+		statuses)
+}
+
+// TestScrapeJobMarksPostRolloutPodsFlapped checks that pods created during the
+// initial rollout stay Flapped=false while pods created more than the grace
+// period after InitialVersionRollout are flagged before persistence. The
+// fixture's version.history completes at 15:37:46Z, so the grace period ends at
+// 15:42:46Z.
+func TestScrapeJobMarksPostRolloutPodsFlapped(t *testing.T) {
+	const buildID = "build-flap"
+	const clusterName = "public-a9258745dd"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: clusterName},
+	)
+	addPodArtifacts(src, gcsPrefixFor(buildID), testJob.Target, "public-114c483186/", clusterName, map[string]string{
+		"kube-apiserver-abc": podYAMLCreated(t, "kube-apiserver-abc", "2026-12-02T15:24:30Z", ""),
+		"kube-scheduler-xyz": podYAMLCreated(t, "kube-scheduler-xyz", "2026-12-02T15:42:00Z", ""),
+		"etcd-0":             podYAMLCreated(t, "etcd-0", "2026-12-02T15:43:00Z", ""),
+	})
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.PodTimings != 3 {
+		t.Fatalf("PodTimings = %d, want 3", stats.PodTimings)
+	}
+
+	saved := st.podTimingsSnapshot()
+	if len(saved) != 1 {
+		t.Fatalf("SavePodTimings calls = %d, want 1", len(saved))
+	}
+	got := make(map[string]parser.PodTiming, len(saved[0].pods))
+	for _, pod := range saved[0].pods {
+		got[pod.PodName] = pod
+	}
+
+	for name, wantFlapped := range map[string]bool{
+		"kube-apiserver-abc": false, // created before the rollout completed
+		"kube-scheduler-xyz": false, // created within the 5m grace period
+		"etcd-0":             true,  // created 5m14s after the rollout completed
+	} {
+		pod, ok := got[name]
+		if !ok {
+			t.Fatalf("pod %s was not passed to SavePodTimings: %v", name, got)
+		}
+		if pod.Flapped != wantFlapped {
+			t.Errorf("%s Flapped = %v, want %v", name, pod.Flapped, wantFlapped)
+		}
+	}
+}
+
+// TestScrapeJobPersistsRestartReasons checks that OOMKilled and
+// CrashLoopBackOff reasons parsed from pod YAML reach SavePodTimings.
+func TestScrapeJobPersistsRestartReasons(t *testing.T) {
+	const buildID = "build-restarts"
+	const clusterName = "public-a9258745dd"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: clusterName},
+	)
+	addPodArtifacts(src, gcsPrefixFor(buildID), testJob.Target, "public-114c483186/", clusterName, map[string]string{
+		"kube-apiserver-abc": podYAMLCreated(t, "kube-apiserver-abc", "2026-12-02T15:30:00Z", `  - restartCount: 2
+    lastState:
+      terminated:
+        reason: OOMKilled
+`),
+		"etcd-0": podYAMLCreated(t, "etcd-0", "2026-12-02T15:30:00Z", `  - restartCount: 5
+    state:
+      waiting:
+        reason: CrashLoopBackOff
+`),
+	})
+	st := newFakeRunStore()
+
+	if _, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob); err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+
+	saved := st.podTimingsSnapshot()
+	if len(saved) != 1 {
+		t.Fatalf("SavePodTimings calls = %d, want 1", len(saved))
+	}
+	got := make(map[string]parser.PodTiming, len(saved[0].pods))
+	for _, pod := range saved[0].pods {
+		got[pod.PodName] = pod
+	}
+
+	cases := []struct {
+		podName      string
+		wantReason   string
+		wantRestarts int
+	}{
+		{"kube-apiserver-abc", "OOMKilled", 2},
+		{"etcd-0", "CrashLoopBackOff", 5},
+	}
+	for _, tc := range cases {
+		pod, ok := got[tc.podName]
+		if !ok {
+			t.Fatalf("pod %s was not passed to SavePodTimings: %v", tc.podName, got)
+		}
+		if pod.RestartReason != tc.wantReason {
+			t.Errorf("%s RestartReason = %q, want %q", tc.podName, pod.RestartReason, tc.wantReason)
+		}
+		if pod.RestartCount != tc.wantRestarts {
+			t.Errorf("%s RestartCount = %d, want %d", tc.podName, pod.RestartCount, tc.wantRestarts)
+		}
+	}
+}
+
+// TestScrapeJobSavesFailedTeardowns ensures a teardown that started but never
+// reported completion is persisted with Succeeded=false instead of being
+// filtered out.
+func TestScrapeJobSavesFailedTeardowns(t *testing.T) {
+	const buildID = "build-failed-teardown"
+	const clusterName = "public-a9258745dd"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: clusterName},
+	)
+	src.objectData[destroyGuestsLogPath(gcsPrefixFor(buildID), testJob.Target)] = []byte(strings.Join([]string{
+		`{"ts":"2026-12-02T16:00:00Z","msg":"Deleting hosted cluster","namespace":"clusters","name":"public-a9258745dd"}`,
+		`{"ts":"2026-12-02T16:05:00Z","msg":"Destroying infrastructure","namespace":"clusters","name":"public-a9258745dd"}`,
+	}, "\n"))
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Teardowns != 1 {
+		t.Errorf("Teardowns = %d, want 1", stats.Teardowns)
+	}
+
+	teardowns := st.teardownsSnapshot()[buildID]
+	if len(teardowns) != 1 {
+		t.Fatalf("saved %d teardowns, want 1", len(teardowns))
+	}
+	td := teardowns[0]
+	if td.ClusterName != clusterName {
+		t.Errorf("teardown ClusterName = %q, want %q", td.ClusterName, clusterName)
+	}
+	if td.Succeeded {
+		t.Errorf("teardown Succeeded = true, want false for a destroy that never completed")
+	}
+	requireFloatPtr(t, "teardown.HCDestroySec", td.HCDestroySec, 300)
+	if td.InfraDestroySec != nil || td.TotalDestroySec != nil {
+		t.Errorf("teardown infra/total durations = %v/%v, want nil for an incomplete destroy",
+			td.InfraDestroySec, td.TotalDestroySec)
+	}
+}

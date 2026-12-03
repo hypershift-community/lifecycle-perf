@@ -1,0 +1,3094 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HyperShift Lifecycle Performance — CI Tracker</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #171f27;
+      --surface-2: #1e2832;
+      --border: #2a3744;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --aws: #ff9900;
+      --azure: #38bdf8;
+      --ok: #22c55e;
+      --fail: #ef4444;
+      --accent: #6366f1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    header {
+      padding: 18px 10%;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      background: var(--surface);
+    }
+    header h1 { margin: 0; font-size: 1.25rem; font-weight: 600; }
+    header .sub { color: var(--muted); font-size: 0.85rem; }
+    .header-links { display: flex; gap: 10px; align-items: center; }
+    .btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 0.82rem;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+    main { width: 80%; max-width: none; margin: 0 auto; padding: 20px 0 48px; }
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: flex-end;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 20px;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    select, input[type="checkbox"] { font-family: inherit; }
+    select {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 0.85rem;
+      min-width: 150px;
+    }
+    .check-field {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.84rem;
+      color: var(--text);
+      padding: 6px 4px;
+    }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .card .label { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.04em; }
+    .card .value { font-size: 1.5rem; font-weight: 700; margin-top: 4px; }
+    .card .meta { font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+    }
+    .badge-aws { background: rgba(255,153,0,0.16); color: var(--aws); }
+    .badge-azure { background: rgba(56,189,248,0.16); color: var(--azure); }
+    .badge-ok { background: rgba(34,197,94,0.16); color: var(--ok); }
+    .badge-fail { background: rgba(239,68,68,0.16); color: var(--fail); }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 18px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 1000px) {
+      .grid-2 { grid-template-columns: 1fr; }
+      main { width: 96%; }
+      header { padding: 14px 2%; }
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .panel h2 { margin: 0 0 4px; font-size: 1rem; }
+    .panel .hint { font-size: 0.8rem; color: var(--muted); margin-bottom: 12px; }
+    .chart-wrap { position: relative; height: 340px; }
+    .chart-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 0 28px;
+      color: var(--muted);
+      font-size: 0.9rem;
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+    }
+    .chart-empty[hidden] { display: none; }
+    .filter-status { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+    .status-pill, .filter-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+    .status-pill[hidden], .filter-badge[hidden] { display: none; }
+    .status-pill::before {
+      content: '';
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      animation: status-pulse 1s ease-in-out infinite;
+    }
+    @keyframes status-pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+    .error-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid rgba(239, 68, 68, 0.5);
+      background: rgba(239, 68, 68, 0.12);
+      color: #fecaca;
+      font-size: 0.85rem;
+    }
+    .error-banner[hidden] { display: none; }
+    .warn-banner {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.13);
+      color: #fde68a;
+      font-size: 0.85rem;
+    }
+    .warn-banner.is-critical {
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.13);
+      color: #fecaca;
+    }
+    .warn-banner[hidden] { display: none; }
+    .check-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      color: var(--text);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .kpi-line { font-size: 0.82rem; color: var(--muted); margin-top: 3px; }
+    .kpi-line strong { color: var(--text); font-weight: 600; }
+    .h3-sub { font-size: 0.88rem; font-weight: 600; margin: 18px 0 8px; }
+    .freshness { color: var(--ok); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    tr.clickable:hover { background: var(--surface-2); cursor: pointer; }
+    a { color: #7dd3fc; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .drawer {
+      margin-top: 16px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      display: none;
+    }
+    .drawer.open { display: block; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
+    .panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+    .toolbar { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+    input[type="number"] {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 0.85rem;
+      font-family: inherit;
+      width: 140px;
+    }
+    select:focus, input[type="number"]:focus { outline: none; border-color: var(--accent); }
+    .link-btn {
+      background: none;
+      border: none;
+      padding: 0;
+      color: #7dd3fc;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    .link-btn:hover { text-decoration: underline; }
+    .pill {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 0.74rem;
+      font-weight: 600;
+    }
+    .pill[hidden] { display: none; }
+    .pill-regression { background: rgba(239,68,68,0.16); color: #fca5a5; border-color: rgba(239,68,68,0.5); }
+    .pill-improved { background: rgba(34,197,94,0.16); color: #86efac; border-color: rgba(34,197,94,0.5); }
+    .pill-ok { background: rgba(56,189,248,0.16); color: #7dd3fc; border-color: rgba(56,189,248,0.5); }
+    .pill-no_data { background: var(--surface-2); color: var(--muted); }
+    .badge-muted { background: var(--surface-2); color: var(--muted); }
+    .delta-up { color: #fca5a5; }
+    .delta-down { color: #86efac; }
+    .stat-line { font-size: 0.82rem; color: var(--muted); margin: 8px 0 12px; }
+    .seg-toggle {
+      display: inline-flex;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .seg-btn {
+      background: none;
+      border: none;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 0.78rem;
+      padding: 6px 12px;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .seg-btn + .seg-btn { border-left: 1px solid var(--border); }
+    .seg-btn:hover { color: var(--text); }
+    .seg-btn.is-active {
+      background: rgba(99,102,241,0.22);
+      color: var(--text);
+      font-weight: 600;
+    }
+    .seg-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+    .pager {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .pager[hidden] { display: none; }
+    .pager-info { white-space: nowrap; }
+    .pager-controls { display: inline-flex; align-items: center; gap: 8px; }
+    .pager-size { display: inline-flex; align-items: center; gap: 6px; }
+    .pager-size select {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 0.78rem;
+      font-family: inherit;
+      min-width: auto;
+    }
+    .pager-size select:focus { outline: none; border-color: var(--accent); }
+    .pager-btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 12px;
+      font-size: 0.78rem;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .pager-btn:hover:not(:disabled) { border-color: var(--accent); }
+    .pager-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>HyperShift Lifecycle Performance</h1>
+      <div class="sub">CNTRLPLANE-4310 PoC · v2 AWS &amp; Self-Managed Azure Presubmits (main) · <span id="lastScraped">loading...</span> · active span: <span id="dateSpan">—</span> · <span class="freshness" id="freshness">freshness unknown</span></div>
+    </div>
+    <div class="header-links">
+      <a class="btn" id="openMetricsLink" href="/api/v1/openmetrics?days=14&only_success=true" target="_blank">Export OpenMetrics</a>
+      <button class="btn" onclick="refreshFiltered()">Refresh</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="warn-banner" id="staleBanner" hidden>
+      <span id="staleText">Data may be stale.</span>
+      <button class="btn" onclick="document.getElementById('staleBanner').hidden = true">Dismiss</button>
+    </div>
+
+    <div class="error-banner" id="errorBanner" hidden>
+      <span id="errorText">Something went wrong.</span>
+      <button class="btn" onclick="clearError()">Dismiss</button>
+    </div>
+
+    <section class="filters">
+      <div class="field">
+        <label for="platformSel">Platform</label>
+        <select id="platformSel">
+          <option value="all">All (AWS + Azure)</option>
+          <option value="aws">AWS (e2e-v2-aws)</option>
+          <option value="azure">Azure Self-Managed</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="variantSel">HostedCluster Variant</label>
+        <select id="variantSel">
+          <option value="all">All Variants</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="milestoneSel">Lifecycle Milestone</label>
+        <select id="milestoneSel">
+          <option value="InitialVersionRollout">InitialVersionRollout (Full Startup)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="jobFilter">Prow Job</label>
+        <select id="jobFilter">
+          <option value="all">All Jobs</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="releaseFilter">Release</label>
+        <select id="releaseFilter">
+          <option value="all">All Releases</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="daysSel">Window</label>
+        <select id="daysSel">
+          <option value="1">Last 24 hours</option>
+          <option value="3">Last 3 days</option>
+          <option value="7">Last 7 days</option>
+          <option value="14">Last 14 days</option>
+          <option value="30" selected>Last 30 days</option>
+          <option value="90">Last 90 days</option>
+        </select>
+      </div>
+      <label class="check-field">
+        <input type="checkbox" id="onlySuccessChk" checked />
+        Successful runs only
+      </label>
+      <label class="check-field">
+        <input type="checkbox" id="excludeFlappedChk" checked />
+        Exclude post-rollout flaps
+      </label>
+      <div class="filter-status">
+        <span class="filter-badge" id="filterBadge" hidden></span>
+        <span class="status-pill" id="statusPill" hidden>Updating…</span>
+      </div>
+    </section>
+
+    <section class="cards" id="kpiCards"></section>
+
+    <section class="grid-2">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 id="trendTitle">Milestone Trend</h2>
+            <div class="hint">Daily p50 line + per-cluster scatter points (click a point to open Spyglass)</div>
+          </div>
+          <div class="toolbar">
+            <span class="pill" id="trendTrunc" hidden></span>
+            <div class="seg-toggle" id="trendScaleToggle" role="group" aria-label="Trend Y-axis scale">
+              <button class="seg-btn is-active" data-scale="linear" aria-pressed="true" onclick="setTrendScale('linear')">Linear</button>
+              <button class="seg-btn" data-scale="log" aria-pressed="false" onclick="setTrendScale('log')">Log</button>
+            </div>
+            <label class="check-inline" title="Show dashed daily p95 lines and a faint p25–p75 band">
+              <input type="checkbox" id="trendOverlayChk" onchange="setTrendOverlay(this.checked)" />
+              p95 + IQR
+            </label>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="trendChart"></canvas>
+          <div class="chart-empty" id="trendEmpty" hidden></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h2 id="breakdownTitle">Milestone Waterfall (p50 / p95)</h2>
+        <div class="hint">Time from resource creationTimestamp to condition=True</div>
+        <div class="chart-wrap" id="breakdownWrap">
+          <canvas id="breakdownChart"></canvas>
+          <div class="chart-empty" id="breakdownEmpty" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" style="margin-bottom:20px;">
+      <div class="panel-head">
+        <div>
+          <h2 id="passRateTitle">CI Pass Rate &amp; Failure Modes</h2>
+          <div class="hint">Daily outcome mix (success / failure / aborted / no clusters) across every scraped run in the window — independent of the successful-runs-only latency filter</div>
+        </div>
+        <span class="pill" id="passRatePill" hidden></span>
+      </div>
+      <div class="chart-wrap" style="height:300px;">
+        <canvas id="passRateChart"></canvas>
+        <div class="chart-empty" id="passRateEmpty" hidden></div>
+      </div>
+    </section>
+
+    <section class="panel" style="margin-bottom:20px;">
+      <div class="panel-head">
+        <div>
+          <h2 id="slowModeTitle">Duration Distribution &amp; Slow-Mode Diagnosis</h2>
+          <div class="hint">Per-cluster duration histogram (200s buckets) against the 25m slow-mode threshold, plus the runs contributing the most slow clusters</div>
+        </div>
+        <span class="pill" id="slowModePill" hidden></span>
+      </div>
+      <div class="chart-wrap" style="height:300px;">
+        <canvas id="slowModeChart"></canvas>
+        <div class="chart-empty" id="slowModeEmpty" hidden></div>
+      </div>
+      <h3 class="h3-sub">Runs with Slow Clusters</h3>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Started (UTC)</th>
+              <th>Platform</th>
+              <th>PR</th>
+              <th>Base SHA</th>
+              <th>Release</th>
+              <th>Slow / Total</th>
+              <th>Max Duration</th>
+              <th>Spyglass</th>
+            </tr>
+          </thead>
+          <tbody id="slowRunsBody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="slowRunsPager" hidden></div>
+    </section>
+
+    <section class="panel" style="margin-bottom:20px;">
+      <div class="panel-head">
+        <div>
+          <h2 id="phaseTitle">Lifecycle Phase Waterfall (Control Plane vs Data Plane)</h2>
+          <div class="hint">Per-cluster phase durations in lifecycle order — control-plane phases in platform colors, data-plane phases in teal (AWS) / violet (Azure)</div>
+        </div>
+        <span class="pill" id="phasePill" hidden></span>
+      </div>
+      <div class="chart-wrap" id="phaseWrap" style="height:320px;">
+        <canvas id="phaseChart"></canvas>
+        <div class="chart-empty" id="phaseEmpty" hidden></div>
+      </div>
+      <div style="overflow-x:auto;margin-top:14px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Platform</th>
+              <th>#</th>
+              <th>Phase</th>
+              <th>Plane</th>
+              <th>n</th>
+              <th>p50</th>
+              <th>p95</th>
+              <th>Mean</th>
+            </tr>
+          </thead>
+          <tbody id="phaseBody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="phasePager" hidden></div>
+    </section>
+
+    <section class="panel" style="margin-bottom:20px;">
+      <div class="panel-head">
+        <div>
+          <h2 id="podTitle">Control-Plane Pod Startup Breakdown</h2>
+          <div class="hint">AWS vs Azure p50 per control-plane component — toggle the metric to compare either side by side</div>
+        </div>
+        <div class="seg-toggle" id="podMetricToggle" role="group" aria-label="Pod chart metric">
+          <button class="seg-btn is-active" data-metric="since_creation" aria-pressed="true" onclick="setPodMetric('since_creation')">Since HC Create</button>
+          <button class="seg-btn" data-metric="ready" aria-pressed="false" onclick="setPodMetric('ready')">Pod Ready</button>
+        </div>
+      </div>
+      <div class="chart-wrap" id="podWrap" style="height:300px;">
+        <canvas id="podChart"></canvas>
+        <div class="chart-empty" id="podEmpty" hidden></div>
+      </div>
+      <div style="overflow-x:auto;margin-top:14px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Platform</th>
+              <th>Component</th>
+              <th>Samples</th>
+              <th>p50 Ready</th>
+              <th>p95 Ready</th>
+              <th>p50 Since Create</th>
+              <th>p95 Since Create</th>
+              <th>Avg Restarts</th>
+              <th>% Restarted</th>
+              <th>Top Restart Reason</th>
+            </tr>
+          </thead>
+          <tbody id="podBody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="podPager" hidden></div>
+    </section>
+
+    <section class="panel" style="margin-bottom:20px;">
+      <h2 id="teardownTitle">HostedCluster Teardown Performance</h2>
+      <div class="hint">Stacked p50 of HostedCluster destroy + infrastructure destroy time per platform and variant</div>
+      <div class="chart-wrap" id="teardownWrap" style="height:300px;">
+        <canvas id="teardownChart"></canvas>
+        <div class="chart-empty" id="teardownEmpty" hidden></div>
+      </div>
+      <div style="overflow-x:auto;margin-top:14px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Platform</th>
+              <th>Variant</th>
+              <th>Samples</th>
+              <th>Succeeded</th>
+              <th>HC Destroy p50 (p95)</th>
+              <th>Infra Destroy p50 (p95)</th>
+              <th>Total Destroy p50 (p95)</th>
+            </tr>
+          </thead>
+          <tbody id="teardownBody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="teardownPager" hidden></div>
+    </section>
+
+    <section class="panel" style="margin-bottom:20px;">
+      <h2 id="variantTitle">Variant Comparison</h2>
+      <div class="hint">Duration of the selected milestone by platform and HostedCluster variant (click a row to focus that variant)</div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Platform</th>
+              <th>Variant</th>
+              <th>Samples</th>
+              <th>p50</th>
+              <th>p95</th>
+              <th>Min</th>
+              <th>Max</th>
+            </tr>
+          </thead>
+          <tbody id="variantBody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="variantPager" hidden></div>
+    </section>
+
+    <section class="panel" id="prPanel" style="margin-bottom:20px;">
+      <div class="panel-head">
+        <div>
+          <h2>PR vs. Main Baseline Comparison</h2>
+          <div class="hint">Compares one pull request's milestone durations against other presubmits' p50/p95 over the active window (flags regressions only above baseline p95)</div>
+        </div>
+        <div class="toolbar">
+          <div class="field">
+            <label for="prInput">PR number</label>
+            <input type="number" id="prInput" min="1" placeholder="10395" />
+          </div>
+          <button class="btn" onclick="comparePR()">Compare PR</button>
+          <button class="btn" onclick="clearPR()">Clear</button>
+          <span class="pill" id="prVerdict" hidden></span>
+          <button class="btn" id="prCopyBtn" onclick="copyPRMarkdown()" hidden>Copy Markdown</button>
+        </div>
+      </div>
+      <div class="stat-line" id="prSummary">Enter a PR number, or click a PR in Recent Scraped Prow Runs, to compare it against the main baseline.</div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Platform</th>
+              <th>Variant</th>
+              <th>Milestone</th>
+              <th>PR</th>
+              <th>Baseline p50 (p95)</th>
+              <th>Delta</th>
+              <th>Status</th>
+              <th>Run</th>
+            </tr>
+          </thead>
+          <tbody id="prBody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="prPager" hidden></div>
+    </section>
+
+    <section class="panel">
+      <h2 id="runsTitle">Recent Scraped Prow Runs</h2>
+      <div class="hint">Click a row to inspect per-variant milestone durations for that build</div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Started (UTC)</th>
+              <th>Platform</th>
+              <th>PR</th>
+              <th>Result</th>
+              <th>Clusters</th>
+              <th>Job Duration</th>
+              <th>Links</th>
+            </tr>
+          </thead>
+          <tbody id="runsBody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="runsPager" hidden></div>
+      <div class="drawer" id="runDrawer"></div>
+    </section>
+  </main>
+
+  <script>
+    let trendChart = null;
+    let breakdownChart = null;
+    let podChart = null;
+    let teardownChart = null;
+    let passRateChart = null;
+    let slowModeChart = null;
+    let phaseChart = null;
+    let fullVariants = [];
+    let requestSeq = 0;
+    let pendingVariant = null;
+    let pendingMilestone = null;
+    let pendingJob = null;
+    let pendingRelease = null;
+    let pendingRun = null;
+    let pendingRunsOffset = 0;
+    let currentPR = null;
+    let prMarkdown = '';
+    let podItems = [];
+    let podMetric = 'since_creation';
+    let openRunID = null;
+    let trendScale = 'linear';
+    let trendOverlay = false;
+    let lastTrend = null;
+
+    // A scrape older than 90 minutes means the 30m CronJob plus its run time
+    // has been missed at least once, so the dashboard should say so loudly.
+    const STALE_LAG_LIMIT_SEC = 5400;
+    const FILTER_IDS = ['platformSel', 'variantSel', 'milestoneSel', 'jobFilter', 'releaseFilter', 'daysSel', 'onlySuccessChk', 'excludeFlappedChk'];
+    const MILESTONE_PRIORITY = [
+      'InitialVersionRollout', 'ControlPlaneVersionCompleted', 'Available',
+      'ClusterVersionAvailable', 'Ready', 'AllNodesHealthy', 'AllMachinesReady',
+      'DataPlaneConnectionAvailable', 'KubeAPIServerAvailable', 'EtcdAvailable',
+      'InfrastructureReady', 'IgnitionEndpointAvailable', 'ReachedIgnitionEndpoint'
+    ];
+
+    const $ = (id) => document.getElementById(id);
+
+    // Default page size plus the rows-per-page choices offered by every pager.
+    // Recent Scraped Prow Runs is paginated server-side (limit/offset), while
+    // every other table is sliced client-side by the shared renderPagedTable
+    // helper below. Both share the same pagerBar markup and controls.
+    const DEFAULT_PAGE_SIZE = 10;
+    const PAGE_SIZE_OPTIONS = [10, 25, 50];
+    let runsPage = 1;
+    let runsPageSize = DEFAULT_PAGE_SIZE;
+    let runsTotal = 0;
+    let runsPageSeq = 0;
+    const tablePagerState = {};
+    const pagedTableSignatures = {};
+    const pagedTableConfigs = {};
+
+    // pagerBar is the single place that builds the pager markup (info text,
+    // rows-per-page select, Prev, Next) for both server- and client-side tables.
+    function pagerBar(pager, opts) {
+      const pages = PAGE_SIZE_OPTIONS
+        .map((size) => `<option value="${size}"${size === opts.pageSize ? ' selected' : ''}>${size}</option>`)
+        .join('');
+      pager.innerHTML = `
+        <span class="pager-info">Showing ${opts.from}\u2013${opts.to} of ${opts.total} (Page ${opts.page} of ${opts.totalPages})</span>
+        <span class="pager-controls">
+          <label class="pager-size">Rows:
+            <select onchange="${opts.onSize}">${pages}</select>
+          </label>
+          <button class="pager-btn" type="button" ${opts.page <= 1 ? 'disabled' : ''} onclick="${opts.onPrev}">Prev</button>
+          <button class="pager-btn" type="button" ${opts.page >= opts.totalPages ? 'disabled' : ''} onclick="${opts.onNext}">Next</button>
+        </span>`;
+      pager.hidden = false;
+    }
+
+    function hidePager(pager) {
+      if (!pager) return;
+      pager.hidden = true;
+      pager.innerHTML = '';
+    }
+
+    function tablePager(key) {
+      if (!tablePagerState[key]) tablePagerState[key] = { page: 1, pageSize: DEFAULT_PAGE_SIZE };
+      return tablePagerState[key];
+    }
+
+    // renderPagedTable is the single client-side pager used by the variant,
+    // pod, teardown, and PR tables. It slices to the table's pageSize rows per
+    // page, resets to page 1 when the underlying data changes, and always shows
+    // the pager (with a rows-per-page select) while the table has rows.
+    function renderPagedTable(config) {
+      const rows = Array.isArray(config.rows) ? config.rows : [];
+      const sig = `${rows.length}\u0000${JSON.stringify(rows)}`;
+      if (pagedTableSignatures[config.key] !== sig) {
+        pagedTableSignatures[config.key] = sig;
+        tablePager(config.key).page = 1;
+      }
+      pagedTableConfigs[config.key] = { ...config, rows };
+      drawPagedTable(config.key);
+    }
+
+    function drawPagedTable(key) {
+      const cfg = pagedTableConfigs[key];
+      if (!cfg) return;
+      const body = $(cfg.tbodyId);
+      const pager = cfg.pagerId ? $(cfg.pagerId) : null;
+      const rows = cfg.rows;
+
+      if (!rows.length) {
+        if (body) body.innerHTML = cfg.emptyHtml || '';
+        hidePager(pager);
+        return;
+      }
+
+      const state = tablePager(key);
+      const total = rows.length;
+      const totalPages = Math.max(1, Math.ceil(total / state.pageSize));
+      state.page = Math.min(Math.max(state.page || 1, 1), totalPages);
+      const start = (state.page - 1) * state.pageSize;
+      const slice = rows.slice(start, start + state.pageSize);
+      if (body) body.innerHTML = slice.map(cfg.renderRow).join('');
+
+      if (!pager) return;
+      pagerBar(pager, {
+        page: state.page,
+        totalPages,
+        pageSize: state.pageSize,
+        from: start + 1,
+        to: start + slice.length,
+        total,
+        onPrev: `tableGoToPage('${key}',-1)`,
+        onNext: `tableGoToPage('${key}',1)`,
+        onSize: `tableSetPageSize('${key}', this.value)`
+      });
+    }
+
+    function tableGoToPage(key, delta) {
+      const cfg = pagedTableConfigs[key];
+      if (!cfg) return;
+      const state = tablePager(key);
+      const totalPages = Math.max(1, Math.ceil(cfg.rows.length / state.pageSize));
+      const next = Math.min(Math.max(state.page + delta, 1), totalPages);
+      if (next === state.page) return;
+      state.page = next;
+      drawPagedTable(key);
+    }
+
+    // Rows-per-page change for a client-side table: reset to page 1 and redraw
+    // from the already-loaded rows, no refetch.
+    function tableSetPageSize(key, raw) {
+      const cfg = pagedTableConfigs[key];
+      if (!cfg) return;
+      const size = Number(raw);
+      if (!PAGE_SIZE_OPTIONS.includes(size)) return;
+      const state = tablePager(key);
+      if (state.pageSize === size) return;
+      state.pageSize = size;
+      state.page = 1;
+      drawPagedTable(key);
+    }
+
+    // Shared platform styling so the waterfall, pod, and teardown charts all
+    // use the same AWS orange / Azure blue as the trend chart.
+    const PLATFORM_STYLE = {
+      aws: { label: 'AWS', color: 'rgba(255,153,0,0.82)', solid: 'rgba(255,153,0,0.85)', faint: 'rgba(255,153,0,0.38)' },
+      azure: { label: 'Azure', color: 'rgba(56,189,248,0.82)', solid: 'rgba(56,189,248,0.85)', faint: 'rgba(56,189,248,0.38)' }
+    };
+    const PLATFORM_ORDER = ['aws', 'azure'];
+
+    function platformSortKey(platform) {
+      const idx = PLATFORM_ORDER.indexOf(String(platform));
+      return idx === -1 ? PLATFORM_ORDER.length : idx;
+    }
+
+    function comparePlatforms(a, b) {
+      return platformSortKey(a) - platformSortKey(b) || String(a).localeCompare(String(b));
+    }
+
+    function platformChartLabel(platform) {
+      return PLATFORM_STYLE[platform] ? PLATFORM_STYLE[platform].label : String(platform).toUpperCase();
+    }
+
+    function platformChartColor(platform, variant) {
+      const style = PLATFORM_STYLE[platform];
+      if (!style) return 'rgba(139,155,176,0.6)';
+      return style[variant || 'color'] || style.color;
+    }
+
+    function isNum(v) {
+      return v !== null && v !== undefined && !Number.isNaN(Number(v));
+    }
+
+    // groupByKey buckets items by a key so AWS and Azure entries for the same
+    // component/variant can be zipped back together under one axis label.
+    function groupByKey(items, keyFn) {
+      const map = new Map();
+      for (const item of items) {
+        const key = keyFn(item);
+        if (!map.has(key)) map.set(key, []);
+        map.get(key).push(item);
+      }
+      return map;
+    }
+
+    function fmtSec(sec) {
+      if (sec === null || sec === undefined || Number.isNaN(sec)) return '—';
+      const s = Math.round(sec);
+      if (s < 60) return `${s}s`;
+      const m = Math.floor(s / 60);
+      const rem = s % 60;
+      return `${m}m ${String(rem).padStart(2, '0')}s`;
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      return `${new Date(iso).toISOString().replace('T', ' ').slice(0, 16)} UTC`;
+    }
+
+    function fmtRestarts(n) {
+      if (n === null || n === undefined || Number.isNaN(n)) return '—';
+      return Number(n).toFixed(1);
+    }
+
+    function fmtPct(pct, digits) {
+      if (pct === null || pct === undefined || Number.isNaN(Number(pct))) return '—';
+      return `${Number(pct).toFixed(digits === undefined ? 1 : digits)}%`;
+    }
+
+    // fmtAge renders a coarse "how long ago" duration for freshness badges.
+    function fmtAge(sec) {
+      if (sec === null || sec === undefined || Number.isNaN(Number(sec))) return '—';
+      const s = Math.max(0, Math.round(Number(sec)));
+      if (s < 90) return `${s}s`;
+      const m = Math.round(s / 60);
+      if (m < 90) return `${m}m`;
+      const h = Math.floor(m / 60);
+      const rem = m % 60;
+      if (h < 48) return rem ? `${h}h ${rem}m` : `${h}h`;
+      return `${Math.round(h / 24)}d`;
+    }
+
+    function shortSha(sha) {
+      if (!sha) return '—';
+      return String(sha).slice(0, 7);
+    }
+
+    function fmtCount(n) {
+      if (n === null || n === undefined || Number.isNaN(Number(n))) return '—';
+      return Number(n).toLocaleString('en-US');
+    }
+
+    // Compact minute label for thresholds where "25m 00s" reads as noise.
+    function fmtMinShort(sec) {
+      if (!isNum(sec)) return '—';
+      const s = Math.round(Number(sec));
+      if (s % 60 === 0) return `${s / 60}m`;
+      return fmtSec(s);
+    }
+
+    function signedSec(sec) {
+      if (sec === null || sec === undefined || Number.isNaN(sec)) return '—';
+      if (sec === 0) return fmtSec(0);
+      return `${sec > 0 ? '+' : '-'}${fmtSec(Math.abs(sec))}`;
+    }
+
+    function signedPct(pct) {
+      if (pct === null || pct === undefined || Number.isNaN(pct)) return '—';
+      return `${pct > 0 ? '+' : ''}${Number(pct).toFixed(1)}%`;
+    }
+
+    function pairSec(p50, p95) {
+      if (p50 === null || p50 === undefined) return '—';
+      return `${fmtSec(p50)} (${fmtSec(p95)})`;
+    }
+
+    function verdictLabel(verdict) {
+      return { regression: 'Regression', improved: 'Improved', ok: 'OK', no_data: 'No data' }[verdict] || String(verdict);
+    }
+
+    function statusLabel(status) {
+      return { regression: 'regression', improvement: 'improvement', neutral: 'neutral', no_baseline: 'no baseline' }[status] || String(status);
+    }
+
+    function statusBadgeClass(status) {
+      return { regression: 'badge-fail', improvement: 'badge-ok' }[status] || 'badge-muted';
+    }
+
+    function currentParams() {
+      const p = new URLSearchParams();
+      p.set('platform', $('platformSel').value);
+      p.set('variant', $('variantSel').value);
+      p.set('milestone', $('milestoneSel').value);
+      const job = $('jobFilter').value;
+      if (job && job !== 'all') p.set('job', job);
+      const release = $('releaseFilter').value;
+      if (release && release !== 'all') p.set('release_version', release);
+      p.set('days', $('daysSel').value);
+      p.set('only_success', $('onlySuccessChk').checked ? 'true' : 'false');
+      p.set('exclude_flapped', $('excludeFlappedChk').checked ? 'true' : 'false');
+      return p;
+    }
+
+    // Pass-rate is a reliability signal for EVERY attempt, so it ignores the
+    // "successful runs only" latency filter while still honouring the rest of
+    // the scope (platform/variant/milestone/job/release/window).
+    function passRateParams() {
+      const p = currentParams();
+      p.set('only_success', 'false');
+      return p;
+    }
+
+    // The PR report only honours days/only_success/exclude_flapped, so it gets
+    // its own narrow parameter set instead of the full dashboard filter.
+    function prReportParams() {
+      const p = new URLSearchParams();
+      p.set('days', $('daysSel').value);
+      p.set('only_success', $('onlySuccessChk').checked ? 'true' : 'false');
+      p.set('exclude_flapped', $('excludeFlappedChk').checked ? 'true' : 'false');
+      return p;
+    }
+
+    function syncUrl(params) {
+      const p = new URLSearchParams(params || currentParams());
+      if (currentPR) p.set('pr', String(currentPR));
+      if (openRunID) p.set('run', String(openRunID));
+      if (runsPage > 1) p.set('offset', String((runsPage - 1) * runsPageSize));
+      try {
+        history.replaceState(null, '', `${window.location.pathname}?${p.toString()}`);
+      } catch (_) {
+        // History API can be unavailable in sandboxed contexts; filters still work.
+      }
+    }
+
+    async function fetchJSON(url) {
+      let res;
+      try {
+        res = await fetch(url, { headers: { Accept: 'application/json' } });
+      } catch (err) {
+        throw new Error(`network error: ${err.message}`);
+      }
+      let body = null;
+      try {
+        body = await res.json();
+      } catch (_) {
+        body = null;
+      }
+      if (!res.ok) {
+        const detail = (body && body.error) || res.statusText || 'request failed';
+        throw new Error(`${res.status} ${detail}`);
+      }
+      if (body === null) throw new Error('response was not valid JSON');
+      return body;
+    }
+
+    function showError(message) {
+      $('errorText').textContent = message;
+      $('errorBanner').hidden = false;
+    }
+
+    function clearError() {
+      $('errorBanner').hidden = true;
+    }
+
+    function setBusy(busy) {
+      $('statusPill').hidden = !busy;
+    }
+
+    function showChartEmpty(canvasId, emptyId, message) {
+      $(canvasId).style.display = 'none';
+      const empty = $(emptyId);
+      empty.textContent = message;
+      empty.hidden = false;
+    }
+
+    function hideChartEmpty(canvasId, emptyId) {
+      $(emptyId).hidden = true;
+      $(canvasId).style.display = '';
+    }
+
+    function platformLabel(platform) {
+      if (platform === 'aws') return 'AWS';
+      if (platform === 'azure') return 'Azure';
+      return 'All platforms';
+    }
+
+    function variantLabel() {
+      const v = $('variantSel').value;
+      return v === 'all' ? 'All variants' : v;
+    }
+
+    function windowLabel() {
+      const days = $('daysSel').value;
+      return days === '1' ? 'last 24h' : `last ${days}d`;
+    }
+
+    function updateTitles() {
+      const platform = platformLabel($('platformSel').value);
+      const variant = variantLabel();
+      const milestone = $('milestoneSel').value;
+      const window = windowLabel();
+      const scope = [platform];
+      if (variant !== 'All variants') scope.push(variant);
+      if (milestone && milestone !== 'all') scope.push(milestone);
+
+      $('trendTitle').textContent = `Milestone Trend — ${scope.join(' · ')} (${window})`;
+      $('breakdownTitle').textContent = `Milestone Waterfall — ${platform} (${window})`;
+      $('podTitle').textContent = `Control-Plane Pod Startup Breakdown — ${scope.join(' · ')} (${window})`;
+      $('teardownTitle').textContent = `HostedCluster Teardown — ${scope.join(' · ')} (${window})`;
+      $('variantTitle').textContent = `Variant Comparison — ${platform}${milestone && milestone !== 'all' ? ` · ${milestone}` : ''} (${window})`;
+      $('runsTitle').textContent = `Recent Scraped Prow Runs — ${platform}${variant !== 'All variants' ? ` · ${variant}` : ''} (${window}${$('onlySuccessChk').checked ? ', successful only' : ''})`;
+      $('passRateTitle').textContent = `CI Pass Rate & Failure Modes — ${platform} (${window})`;
+      $('slowModeTitle').textContent = `Duration Distribution & Slow-Mode Diagnosis — ${platform} (${window})`;
+      $('phaseTitle').textContent = `Lifecycle Phase Waterfall — ${scope.join(' · ')} (${window})`;
+    }
+
+    function updateFilterBadge() {
+      const badge = $('filterBadge');
+      const job = $('jobFilter').value;
+      const release = $('releaseFilter').value;
+      badge.textContent = [
+        `Platform: ${platformLabel($('platformSel').value)}`,
+        `Variant: ${variantLabel()}`,
+        `Milestone: ${$('milestoneSel').value}`,
+        job && job !== 'all' ? `Job: ${job}` : null,
+        release && release !== 'all' ? `Release: ${release}` : null,
+        `Window: ${windowLabel()}`,
+        $('onlySuccessChk').checked ? 'successful only' : 'all results',
+        $('excludeFlappedChk').checked ? 'exclude flaps' : 'include flaps'
+      ].filter(Boolean).join(' · ');
+      badge.hidden = false;
+    }
+
+    function renderDateSpan(summary) {
+      $('dateSpan').textContent = summary.oldest_run_at && summary.newest_run_at
+        ? `${fmtDate(summary.oldest_run_at)} → ${fmtDate(summary.newest_run_at)}`
+        : 'no matching run data';
+    }
+
+    function applyUrlParams() {
+      const q = new URLSearchParams(window.location.search);
+      const platform = q.get('platform');
+      if (platform && [...$('platformSel').options].some(o => o.value === platform)) {
+        $('platformSel').value = platform;
+      }
+      pendingVariant = q.get('variant');
+      pendingMilestone = q.get('milestone');
+      const days = q.get('days');
+      if (days && [...$('daysSel').options].some(o => o.value === days)) $('daysSel').value = days;
+      pendingJob = q.get('job');
+      pendingRelease = q.get('release_version');
+      const onlySuccess = q.get('only_success');
+      if (onlySuccess !== null) $('onlySuccessChk').checked = onlySuccess !== 'false';
+      const excludeFlapped = q.get('exclude_flapped');
+      if (excludeFlapped !== null) $('excludeFlappedChk').checked = excludeFlapped !== 'false';
+      const offset = parseInt(q.get('offset'), 10);
+      if (Number.isInteger(offset) && offset > 0) pendingRunsOffset = offset;
+      const run = q.get('run');
+      if (run) pendingRun = run;
+      const pr = parseInt(q.get('pr'), 10);
+      if (Number.isInteger(pr) && pr > 0) {
+        currentPR = pr;
+        $('prInput').value = pr;
+      }
+    }
+
+    // Rebuilds the variant dropdown from the full {platform, variant, count}
+    // list so options cascade with the selected platform.
+    function rebuildVariantOptions() {
+      const sel = $('variantSel');
+      const platform = $('platformSel').value;
+      const desired = pendingVariant !== null ? pendingVariant : sel.value;
+      pendingVariant = null;
+
+      const counts = new Map();
+      for (const entry of fullVariants) {
+        if (!entry || !entry.variant) continue;
+        if (platform !== 'all' && entry.platform !== platform) continue;
+        counts.set(entry.variant, (counts.get(entry.variant) || 0) + (entry.count || 0));
+      }
+      const names = [...counts.keys()].sort((a, b) =>
+        (counts.get(b) - counts.get(a)) || a.localeCompare(b));
+
+      sel.innerHTML = '<option value="all">All Variants</option>';
+      for (const name of names) {
+        const opt = document.createElement('option');
+        opt.value = name;
+        opt.textContent = `${name} (${counts.get(name)})`;
+        sel.appendChild(opt);
+      }
+
+      // A variant that is not offered for this platform resets to "all"
+      // before any fetch, so filters never produce a silently empty dashboard.
+      sel.value = desired && desired !== 'all' && counts.has(desired) ? desired : 'all';
+      return sel.value;
+    }
+
+    function rebuildMilestoneOptions(summary) {
+      const sel = $('milestoneSel');
+      const desired = pendingMilestone !== null ? pendingMilestone : sel.value;
+      pendingMilestone = null;
+
+      const miles = [...(summary.available_milestones || [])].sort((a, b) => {
+        const ia = MILESTONE_PRIORITY.indexOf(a.milestone);
+        const ib = MILESTONE_PRIORITY.indexOf(b.milestone);
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return (b.count || 0) - (a.count || 0);
+      });
+
+      sel.innerHTML = '';
+      if (!miles.length) {
+        const fallback = desired || 'InitialVersionRollout';
+        const opt = document.createElement('option');
+        opt.value = fallback;
+        opt.textContent = `${fallback} (no samples)`;
+        sel.appendChild(opt);
+        sel.value = fallback;
+        return;
+      }
+
+      for (const m of miles) {
+        const opt = document.createElement('option');
+        opt.value = m.milestone;
+        opt.textContent = `${m.resource_kind} · ${m.milestone} (${m.count})`;
+        sel.appendChild(opt);
+      }
+      const names = miles.map(m => m.milestone);
+      if (desired && names.includes(desired)) {
+        sel.value = desired;
+      } else if (names.includes('InitialVersionRollout')) {
+        sel.value = 'InitialVersionRollout';
+      } else {
+        sel.value = names[0];
+      }
+    }
+
+    // Job and release dropdowns come straight from the summary's available_*
+    // lists. A value restored from the URL is held in pending* until the first
+    // summary lands, then applied only if the server still offers it.
+    function rebuildChoiceOptions(sel, values, pending, allLabel) {
+      const desired = pending !== null ? pending : sel.value;
+      const options = Array.isArray(values) ? values.filter(v => v !== null && v !== undefined && v !== '') : [];
+      sel.innerHTML = '';
+      const all = document.createElement('option');
+      all.value = 'all';
+      all.textContent = allLabel;
+      sel.appendChild(all);
+      for (const value of options) {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.textContent = String(value).length > 52 ? `${String(value).slice(0, 50)}…` : String(value);
+        opt.title = String(value);
+        sel.appendChild(opt);
+      }
+      sel.value = desired && desired !== 'all' && options.includes(desired) ? desired : 'all';
+      return sel.value;
+    }
+
+    function rebuildJobOptions(summary) {
+      const value = rebuildChoiceOptions($('jobFilter'), summary.available_jobs, pendingJob, 'All Jobs');
+      pendingJob = null;
+      return value;
+    }
+
+    function rebuildReleaseOptions(summary) {
+      const value = rebuildChoiceOptions($('releaseFilter'), summary.available_release_versions, pendingRelease, 'All Releases');
+      pendingRelease = null;
+      return value;
+    }
+
+    function renderCards(summary, passRate, slowMode) {
+      const el = document.getElementById('kpiCards');
+      const span = summary.oldest_run_at && summary.newest_run_at
+        ? `${fmtDate(summary.oldest_run_at)} → ${fmtDate(summary.newest_run_at)}`
+        : 'no matching run data';
+      const cards = [
+        `<div class="card">
+          <div class="label">Scraped Coverage</div>
+          <div class="value">${summary.total_runs} runs</div>
+          <div class="meta">${summary.total_clusters} HostedClusters · ${summary.total_milestones} milestones</div>
+          <div class="meta mono">${span}</div>
+          ${summary.total_runs === 0 ? '<div class="meta">No runs match the active filters</div>' : ''}
+        </div>`
+      ];
+      for (const ps of (summary.platform_summary || [])) {
+        const cls = ps.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+        const activeMilestone = ps.selected_milestone || $('milestoneSel').value || 'InitialVersionRollout';
+        const hasSelected = Boolean(ps.selected_milestone);
+        const p50 = hasSelected ? ps.p50_selected_sec : ps.p50_initial_version_sec;
+        const p95 = hasSelected ? ps.p95_selected_sec : ps.p95_initial_version_sec;
+        const samples = hasSelected
+          ? (ps.selected_samples === null || ps.selected_samples === undefined ? '—' : ps.selected_samples)
+          : null;
+        const coverage = samples === null
+          ? `${ps.cluster_count} clusters`
+          : `${samples} samples (${ps.cluster_count} clusters)`;
+        const metaFirst = activeMilestone === 'InitialVersionRollout'
+          ? coverage
+          : `${coverage} · Full Startup p50: ${fmtSec(ps.p50_initial_version_sec)}`;
+        cards.push(`
+          <div class="card">
+            <div class="label"><span class="badge ${cls}">${ps.platform.toUpperCase()}</span> ${escapeHtml(activeMilestone)} (p50 / p95)</div>
+            <div class="value">${fmtSec(p50)} <span style="font-size:1rem;color:var(--muted);white-space:nowrap">/ ${fmtSec(p95)}</span></div>
+            <div class="meta">${metaFirst}</div>
+            <div class="meta">CP Ready p50: ${fmtSec(ps.p50_control_plane_sec)} · NodePool p50: ${fmtSec(ps.p50_nodepool_ready_sec)}</div>
+          </div>
+        `);
+      }
+      cards.push(passRateCardHtml(passRate));
+      cards.push(slowModeCardHtml(slowMode));
+      el.innerHTML = cards.join('');
+    }
+
+    // Reliability KPI: pass rate always reflects every attempt (the endpoint is
+    // queried with only_success=false), so it never silently flips to 100% when
+    // the latency filter hides failed runs.
+    function passRateCardHtml(passRate) {
+      const overall = passRate && passRate.overall ? passRate.overall : null;
+      const platforms = passRate && Array.isArray(passRate.platforms) ? passRate.platforms : [];
+      if (!overall) {
+        return `
+          <div class="card">
+            <div class="label">CI Pass Rate (all runs)</div>
+            <div class="value" style="color:var(--muted)">—</div>
+            <div class="meta">Pass-rate endpoint unavailable (rollout in progress)</div>
+          </div>`;
+      }
+      const lines = platforms.map(ps => {
+        const noClusters = ps.no_clusters ? ` · ${ps.no_clusters} no-clusters` : '';
+        return `<div class="kpi-line"><span class="badge ${ps.platform === 'aws' ? 'badge-aws' : 'badge-azure'}">${escapeHtml(String(ps.platform).toUpperCase())}</span> <strong>${fmtPct(ps.pass_rate_pct)}</strong> (${ps.success}/${ps.total}) · excl. aborted ${fmtPct(ps.pass_rate_excl_aborted_pct)}${noClusters}</div>`;
+      }).join('');
+      const headline = platforms.length
+        ? platforms.map(ps => `${platformChartLabel(ps.platform)} ${fmtPct(ps.pass_rate_pct, 0)}`).join(' · ')
+        : fmtPct(overall.pass_rate_pct);
+      return `
+        <div class="card">
+          <div class="label">CI Pass Rate (all runs)</div>
+          <div class="value" style="font-size:1.2rem">${escapeHtml(headline)}</div>
+          ${lines || `<div class="kpi-line">Overall <strong>${fmtPct(overall.pass_rate_pct)}</strong> (${overall.success}/${overall.total}) · excl. aborted ${fmtPct(overall.pass_rate_excl_aborted_pct)}</div>`}
+          <div class="kpi-line">Overall ${overall.total} runs · ${overall.failure} failed · ${overall.aborted} aborted${overall.no_clusters ? ` · ${overall.no_clusters} no-clusters` : ''}</div>
+        </div>`;
+    }
+
+    // Slow-mode KPI: share of clusters that took longer than the 25m milestone
+    // threshold, per platform, with the p50/p95 context needed to judge it.
+    function slowModeCardHtml(slowMode) {
+      const platforms = slowMode && Array.isArray(slowMode.platforms) ? slowMode.platforms : [];
+      if (!platforms.length) {
+        return `
+          <div class="card">
+            <div class="label">Slow Mode (&gt; 25m)</div>
+            <div class="value" style="color:var(--muted)">—</div>
+            <div class="meta">Slow-mode endpoint unavailable (rollout in progress)</div>
+          </div>`;
+      }
+      const threshold = `&gt; ${fmtMinShort(isNum(slowMode.threshold_sec) ? slowMode.threshold_sec : 1500)}`;
+      const headline = platforms.map(ps => `${platformChartLabel(ps.platform)} ${fmtPct(ps.slow_pct)}`).join(' · ');
+      const lines = platforms.map(ps => {
+        const pcls = ps.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+        return `<div class="kpi-line"><span class="badge ${pcls}">${escapeHtml(platformChartLabel(ps.platform).toUpperCase())}</span> <strong>${ps.slow_count}/${ps.total}</strong> clusters slow · p50 ${fmtSec(ps.p50_sec)} · p95 ${fmtSec(ps.p95_sec)}</div>`;
+      }).join('');
+      return `
+        <div class="card">
+          <div class="label">Slow Mode (${threshold})</div>
+          <div class="value" style="font-size:1.2rem">${escapeHtml(headline)}</div>
+          ${lines}
+        </div>`;
+    }
+
+    // Single entry point for every filter change. Summary is fetched first so
+    // the cascading dropdowns are rebuilt before charts/runs are requested.
+    async function refreshFiltered() {
+      const seq = ++requestSeq;
+      // A shared link may pin a runs page offset; use it for the first load,
+      // then fall back to page 1 for every subsequent filter change.
+      runsPage = pendingRunsOffset > 0 ? Math.floor(pendingRunsOffset / runsPageSize) + 1 : 1;
+      pendingRunsOffset = 0;
+      ++runsPageSeq; // discard any in-flight page fetch from a previous filter set
+      setBusy(true);
+      clearError();
+      updateTitles();
+
+      try {
+        const requestedVariant = $('variantSel').value;
+        const requestedMilestone = $('milestoneSel').value;
+        const requestedJob = $('jobFilter').value;
+        const requestedRelease = $('releaseFilter').value;
+        let summary = await fetchJSON(`/api/v1/summary?${currentParams().toString()}`);
+        if (seq !== requestSeq) return;
+
+        fullVariants = Array.isArray(summary.available_variants) ? summary.available_variants : [];
+        rebuildVariantOptions();
+        rebuildMilestoneOptions(summary);
+        rebuildJobOptions(summary);
+        rebuildReleaseOptions(summary);
+
+        // If the cascading dropdowns reset the variant, milestone, job, or
+        // release, the summary we just fetched was scoped to an unavailable
+        // selection; fetch it again so cards and charts match the dropdowns.
+        const selectionReset =
+          $('variantSel').value !== requestedVariant ||
+          $('milestoneSel').value !== requestedMilestone ||
+          $('jobFilter').value !== requestedJob ||
+          $('releaseFilter').value !== requestedRelease;
+        if (selectionReset) {
+          summary = await fetchJSON(`/api/v1/summary?${currentParams().toString()}`);
+          if (seq !== requestSeq) return;
+          fullVariants = Array.isArray(summary.available_variants) ? summary.available_variants : [];
+          rebuildVariantOptions();
+          rebuildMilestoneOptions(summary);
+          rebuildJobOptions(summary);
+          rebuildReleaseOptions(summary);
+        }
+
+        renderDateSpan(summary);
+        $('lastScraped').textContent = summary.last_scraped_at
+          ? `last scrape ${new Date(summary.last_scraped_at).toLocaleString()}`
+          : 'no runs scraped yet';
+
+        const params = currentParams();
+        syncUrl(params);
+        updateFilterBadge();
+        updateTitles();
+
+        const passParams = passRateParams();
+        const runParams = new URLSearchParams(params);
+        runParams.set('limit', String(runsPageSize));
+        runParams.set('offset', String((runsPage - 1) * runsPageSize));
+
+        // New endpoints land in a parallel change, so they are fetched
+        // with allSettled: a 404/500 there must never take the dashboard down.
+        const optional = Promise.allSettled([
+          fetchJSON(`/api/v1/passrate?${passParams.toString()}`),
+          fetchJSON(`/api/v1/slowmode?${params.toString()}`),
+          fetchJSON(`/api/v1/phases?${params.toString()}`),
+          fetchJSON(`/api/v1/variants?${params.toString()}`),
+          fetchJSON('/healthz')
+        ]);
+
+        const [trends, breakdown, runsData, pods, teardown] = await Promise.all([
+          fetchJSON(`/api/v1/trends?${params.toString()}`),
+          fetchJSON(`/api/v1/breakdown?${params.toString()}`),
+          fetchJSON(`/api/v1/runs?${runParams.toString()}`),
+          fetchJSON(`/api/v1/pods/breakdown?${params.toString()}`),
+          fetchJSON(`/api/v1/teardown?${params.toString()}`)
+        ]);
+        if (seq !== requestSeq) return;
+
+        const settled = await optional;
+        if (seq !== requestSeq) return;
+        const optionalValue = (idx) => {
+          const entry = settled[idx];
+          return entry && entry.status === 'fulfilled' ? entry.value : null;
+        };
+        const passRate = optionalValue(0);
+        const slowMode = optionalValue(1);
+        const phases = optionalValue(2);
+        const variants = optionalValue(3);
+        const health = optionalValue(4);
+
+        renderCards(summary, passRate, slowMode);
+        renderHealth(health);
+        const points = trends.points || [];
+        renderTrendChart(trends);
+        renderVariantComparison(points, variants);
+        renderBreakdownChart(breakdown.items || []);
+        renderPodBreakdown(pods.items || []);
+        renderTeardown(teardown.stats || []);
+        renderRuns(runsData);
+        renderPassRate(passRate);
+        renderSlowMode(slowMode);
+        renderPhases(phases);
+
+        $('openMetricsLink').href =
+          `/api/v1/openmetrics?days=${params.get('days')}&only_success=${params.get('only_success')}&exclude_flapped=${params.get('exclude_flapped')}`;
+
+        // An open PR report is scoped by days/only_success/exclude_flapped, so
+        // it must follow every filter refresh as well.
+        if (currentPR) await loadPRReport(currentPR, seq);
+
+        // Deep link to a run drawer (?run=<build id>) restores once the
+        // dashboard has rendered, so the drawer sits above a populated page.
+        if (pendingRun) {
+          const buildID = pendingRun;
+          pendingRun = null;
+          await showRunDetail(buildID);
+        }
+      } catch (err) {
+        if (seq !== requestSeq) return;
+        showError(`Could not refresh the dashboard: ${err.message}`);
+      } finally {
+        if (seq === requestSeq) setBusy(false);
+      }
+    }
+
+    function setTrendScale(scale) {
+      if (scale !== 'linear' && scale !== 'log') return;
+      trendScale = scale;
+      for (const btn of document.querySelectorAll('#trendScaleToggle .seg-btn')) {
+        const active = btn.dataset.scale === scale;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
+      if (lastTrend) drawTrendChart();
+    }
+
+    function setTrendOverlay(on) {
+      trendOverlay = Boolean(on);
+      if (lastTrend) drawTrendChart();
+    }
+
+    function trendDayKey(value) {
+      if (!value) return null;
+      if (/^\d{4}-\d{2}-\d{2}/.test(String(value))) return String(value).slice(0, 10);
+      const d = new Date(value);
+      return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+    }
+
+    // Every calendar day between the first and last observation, so a missing
+    // day becomes an explicit null point (a visible break) instead of being
+    // silently bridged by the line.
+    function calendarSpanDays(firstDay, lastDay) {
+      const days = [];
+      if (!firstDay || !lastDay) return days;
+      const start = new Date(`${firstDay}T00:00:00Z`);
+      const end = new Date(`${lastDay}T00:00:00Z`);
+      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return days;
+      let guard = 0;
+      for (let d = start; d <= end && guard < 800; d = new Date(d.getTime() + 86400000), guard++) {
+        days.push(d.toISOString().slice(0, 10));
+      }
+      return days;
+    }
+
+    const trendPositive = (v) => (isNum(v) && Number(v) > 0 ? Number(v) : null);
+
+    // Inline Chart.js plugin (no extra CDN dependency) that draws a dashed
+    // vertical marker wherever the scraped base SHA changed, labelled with the
+    // short SHA. Labels are throttled so dense change clusters don't collide.
+    function makeTrendMarkerPlugin(changes) {
+      const list = (Array.isArray(changes) ? changes : [])
+        .map(c => ({ sha: c && c.base_sha, at: c && c.started_at ? new Date(c.started_at) : null }))
+        .filter(c => c.at && !Number.isNaN(c.at.getTime()));
+      return {
+        id: 'trendShaMarkers',
+        afterDatasetsDraw(chart) {
+          if (!list.length) return;
+          const xScale = chart.scales.x;
+          const area = chart.chartArea;
+          if (!xScale || !area) return;
+          const ctx = chart.ctx;
+          let lastLabelX = -Infinity;
+          ctx.save();
+          for (const change of list) {
+            const px = xScale.getPixelForValue(change.at.getTime());
+            if (!Number.isFinite(px) || px < area.left - 1 || px > area.right + 1) continue;
+            ctx.beginPath();
+            ctx.setLineDash([4, 4]);
+            ctx.strokeStyle = 'rgba(226,232,240,0.32)';
+            ctx.lineWidth = 1;
+            ctx.moveTo(px, area.top);
+            ctx.lineTo(px, area.bottom);
+            ctx.stroke();
+            if (px - lastLabelX >= 64) {
+              ctx.setLineDash([]);
+              ctx.fillStyle = 'rgba(226,232,240,0.72)';
+              ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+              ctx.textAlign = 'left';
+              ctx.fillText(shortSha(change.sha), px + 3, area.top + 10);
+              lastLabelX = px;
+            }
+          }
+          ctx.restore();
+        }
+      };
+    }
+
+    function renderTrendChart(trends) {
+      lastTrend = trends || {};
+      drawTrendChart();
+    }
+
+    function drawTrendChart() {
+      const ctx = $('trendChart');
+      if (trendChart) {
+        trendChart.destroy();
+        trendChart = null;
+      }
+
+      const data = lastTrend || {};
+      const points = Array.isArray(data.points) ? data.points : [];
+      const daily = Array.isArray(data.daily) ? data.daily : [];
+      const buckets = Array.isArray(data.buckets) ? data.buckets : [];
+      const changes = Array.isArray(data.base_sha_changes) ? data.base_sha_changes : [];
+
+      const trunc = $('trendTrunc');
+      if (trunc) {
+        if (data.truncated && isNum(data.total)) {
+          trunc.textContent = `Showing newest ${points.length} of ${Number(data.total)} points`;
+          trunc.title = `The trends query returned only the most recent ${points.length} of ${Number(data.total)} matching cluster points.`;
+          trunc.hidden = false;
+        } else {
+          trunc.hidden = true;
+        }
+      }
+
+      const byPlatform = { aws: [], azure: [] };
+      for (const pt of points) {
+        const key = pt.platform === 'azure' ? 'azure' : 'aws';
+        const y = +(Number(pt.duration_seconds) / 60).toFixed(2);
+        if (trendScale === 'log' && !(y > 0)) continue;
+        byPlatform[key].push({
+          x: new Date(pt.started_at),
+          y,
+          raw: pt
+        });
+      }
+
+      // Prefer the server's daily rollup (samples + quartiles); fall back to the
+      // legacy buckets payload when the daily array is not present.
+      const dailySource = daily.length
+        ? daily
+        : buckets.map(b => ({ day: b.day, platform: b.platform, p50_sec: b.p50_sec }));
+      const dailyByPlatform = { aws: [], azure: [] };
+      for (const d of dailySource) {
+        const key = d.platform === 'azure' ? 'azure' : 'aws';
+        const day = trendDayKey(d.day);
+        if (!day) continue;
+        dailyByPlatform[key].push({
+          day,
+          p50: isNum(d.p50_sec) ? Number(d.p50_sec) / 60 : null,
+          p25: isNum(d.p25_sec) ? Number(d.p25_sec) / 60 : null,
+          p75: isNum(d.p75_sec) ? Number(d.p75_sec) / 60 : null,
+          p95: isNum(d.p95_sec) ? Number(d.p95_sec) / 60 : null,
+          n: isNum(d.samples) ? Number(d.samples) : null
+        });
+      }
+
+      // Build the full calendar axis across both the daily rollups and the raw
+      // points so trailing/leading days without data still show as breaks.
+      const observedDays = [];
+      for (const key of ['aws', 'azure']) {
+        for (const d of dailyByPlatform[key]) observedDays.push(d.day);
+      }
+      for (const pt of points) {
+        const day = trendDayKey(pt.started_at);
+        if (day) observedDays.push(day);
+      }
+      observedDays.sort();
+      const calendar = calendarSpanDays(observedDays[0], observedDays[observedDays.length - 1]);
+      const axisDays = calendar.length ? calendar : [...new Set(observedDays)];
+
+      const aligned = { aws: [], azure: [] };
+      for (const key of ['aws', 'azure']) {
+        const map = new Map(dailyByPlatform[key].map(d => [d.day, d]));
+        aligned[key] = axisDays.map(day => {
+          const hit = map.get(day);
+          const x = new Date(`${day}T12:00:00Z`);
+          if (!hit) return { x, p50: null, p25: null, p75: null, p95: null, n: null };
+          return { x, p50: hit.p50, p25: hit.p25, p75: hit.p75, p95: hit.p95, n: hit.n };
+        });
+      }
+
+      const pick = (value) => (trendScale === 'log' ? trendPositive(value) : value);
+      const platformColor = { aws: '#ff9900', azure: '#38bdf8' };
+      const bandColor = { aws: 'rgba(255,153,0,0.14)', azure: 'rgba(56,189,248,0.14)' };
+      const p95Color = { aws: 'rgba(255,153,0,0.6)', azure: 'rgba(56,189,248,0.6)' };
+      const scatterColor = { aws: 'rgba(255,153,0,0.45)', azure: 'rgba(56,189,248,0.45)' };
+
+      const datasets = [];
+      for (const key of ['aws', 'azure']) {
+        const rows = aligned[key];
+        const label = platformChartLabel(key);
+        const hasDaily = rows.some(r => isNum(r.p50));
+
+        if (hasDaily && trendOverlay) {
+          // p25 dataset carries no visible line; its only job is to be the fill
+          // target for the p75 dataset that follows it directly.
+          datasets.push({
+            type: 'line',
+            label: `${label} p25`,
+            data: rows.map(r => ({ x: r.x, y: pick(r.p25) })),
+            borderColor: 'rgba(0,0,0,0)',
+            backgroundColor: 'rgba(0,0,0,0)',
+            pointRadius: 0,
+            borderWidth: 0,
+            tension: 0.2,
+            spanGaps: false,
+            showLine: false
+          });
+          datasets.push({
+            type: 'line',
+            label: `${label} IQR band (min)`,
+            data: rows.map(r => ({ x: r.x, y: pick(r.p75) })),
+            borderColor: p95Color[key],
+            backgroundColor: bandColor[key],
+            fill: '-1',
+            borderWidth: 1,
+            borderDash: [3, 3],
+            pointRadius: 0,
+            tension: 0.2,
+            spanGaps: false
+          });
+          datasets.push({
+            type: 'line',
+            label: `${label} Daily p95 (min)`,
+            data: rows.map(r => ({ x: r.x, y: pick(r.p95) })),
+            borderColor: p95Color[key],
+            backgroundColor: p95Color[key],
+            borderWidth: 1.5,
+            borderDash: [6, 4],
+            pointRadius: 0,
+            tension: 0.2,
+            spanGaps: false
+          });
+        }
+
+        if (hasDaily) {
+          datasets.push({
+            type: 'line',
+            label: `${label} Daily p50 (min)`,
+            data: rows.map(r => ({ x: r.x, y: pick(r.p50), n: r.n })),
+            borderColor: platformColor[key],
+            backgroundColor: platformColor[key],
+            tension: 0.2,
+            borderWidth: 2.5,
+            // Low-sample days render as tiny dots, high-sample days as fat ones,
+            // so a one-cluster day is never mistaken for a solid signal.
+            pointRadius: rows.map(r => (isNum(r.p50) ? Math.min(7, Math.max(2.5, Math.sqrt(r.n || 1) * 0.7)) : 0)),
+            pointHoverRadius: 6,
+            spanGaps: false
+          });
+        }
+
+        if (byPlatform[key].length) {
+          datasets.push({
+            type: 'scatter',
+            label: `${label} Clusters`,
+            data: byPlatform[key],
+            backgroundColor: scatterColor[key],
+            pointRadius: 4
+          });
+        }
+      }
+
+      if (!datasets.length) {
+        showChartEmpty('trendChart', 'trendEmpty', 'No data points match the selected filters.');
+        return;
+      }
+      hideChartEmpty('trendChart', 'trendEmpty');
+
+      const yScale = trendScale === 'log'
+        ? {
+            type: 'logarithmic',
+            title: { display: true, text: 'Minutes (log)', color: '#8b9bb0' },
+            ticks: { color: '#8b9bb0' },
+            grid: { color: '#24303c' }
+          }
+        : {
+            beginAtZero: true,
+            title: { display: true, text: 'Minutes', color: '#8b9bb0' },
+            ticks: { color: '#8b9bb0' },
+            grid: { color: '#24303c' }
+          };
+
+      trendChart = new Chart(ctx, {
+        type: 'scatter',
+        data: { datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          onClick: (_, elems) => {
+            if (!elems.length) return;
+            const ds = datasets[elems[0].datasetIndex];
+            const item = ds.data[elems[0].index];
+            if (item && item.raw && item.raw.spyglass_url) {
+              window.open(item.raw.spyglass_url, '_blank');
+            }
+          },
+          scales: {
+            x: { type: 'time', ticks: { color: '#8b9bb0' }, grid: { color: '#24303c' } },
+            y: yScale
+          },
+          plugins: {
+            legend: {
+              labels: {
+                color: '#e6edf3',
+                boxWidth: 12,
+                boxHeight: 8,
+                // The p25 series is a fill anchor, not a series SREs read.
+                filter: (item) => !String(item.text).endsWith('p25')
+              }
+            },
+            tooltip: {
+              callbacks: {
+                label: (c) => {
+                  const raw = c.raw && c.raw.raw;
+                  if (raw) {
+                    const pr = raw.pr_number ? ` PR #${raw.pr_number}` : '';
+                    return `${raw.platform.toUpperCase()} ${raw.variant}${pr}: ${fmtSec(raw.duration_seconds)}`;
+                  }
+                  const n = c.raw && c.raw.n;
+                  const samples = isNum(n) ? ` · n=${n}` : '';
+                  if (c.parsed && c.parsed.y !== null && c.parsed.y !== undefined) {
+                    return `${c.dataset.label}: ${c.parsed.y}m${samples}`;
+                  }
+                  return `${c.dataset.label}: no data`;
+                }
+              }
+            }
+          }
+        },
+        plugins: [makeTrendMarkerPlugin(changes)]
+      });
+    }
+
+    // Header freshness badge + stale-data banner. A scrape older than 90m means
+    // the 30m CronJob has been missed at least twice, which SREs must see.
+    function renderHealth(health) {
+      const badge = $('freshness');
+      const banner = $('staleBanner');
+      if (!badge || !banner) return;
+      if (!health || typeof health !== 'object') {
+        badge.textContent = 'freshness unknown';
+        badge.style.color = 'var(--muted)';
+        banner.hidden = true;
+        return;
+      }
+      const lag = isNum(health.scrape_lag_seconds) ? Number(health.scrape_lag_seconds) : null;
+      const age = isNum(health.data_age_seconds) ? Number(health.data_age_seconds) : null;
+      const bits = [];
+      if (lag !== null) bits.push(`scrape lag ${fmtAge(lag)}`);
+      else if (health.last_scraped_at) bits.push(`last scrape ${fmtDate(health.last_scraped_at)}`);
+      if (age !== null) bits.push(`newest run ${fmtAge(age)} old`);
+      else if (health.newest_run_started_at) bits.push(`newest run ${fmtDate(health.newest_run_started_at)}`);
+
+      const stale = health.healthy === false || (lag !== null && lag > STALE_LAG_LIMIT_SEC);
+      if (!bits.length) {
+        // Older healthz payloads only carry status/healthy; say so instead of
+        // pretending freshness is unknown when the pipeline reports healthy.
+        bits.push(health.healthy === false ? 'pipeline degraded' : 'pipeline healthy (no lag details)');
+      }
+      badge.textContent = bits.join(' · ');
+      badge.style.color = stale ? '#fca5a5' : 'var(--ok)';
+
+      if (!stale) {
+        banner.hidden = true;
+        return;
+      }
+      const reasons = [];
+      if (health.healthy === false) reasons.push(`scraper reports status "${health.status || 'degraded'}"`);
+      if (lag !== null && lag > STALE_LAG_LIMIT_SEC) {
+        reasons.push(`last successful scrape was ${fmtAge(lag)} ago (warning above ${fmtAge(STALE_LAG_LIMIT_SEC)})`);
+      }
+      if (age !== null) reasons.push(`newest scraped run started ${fmtAge(age)} ago`);
+      if (isNum(health.total_runs)) reasons.push(`${Number(health.total_runs)} runs stored`);
+      $('staleText').textContent = `Stale data: ${reasons.join('; ')}. Charts below may not reflect recent CI activity.`;
+      banner.classList.toggle('is-critical', health.healthy === false);
+      banner.hidden = false;
+    }
+
+    const OUTCOME_STYLE = {
+      success: { label: 'Success', color: 'rgba(34,197,94,ALPHA)' },
+      failure: { label: 'Failure', color: 'rgba(239,68,68,ALPHA)' },
+      aborted: { label: 'Aborted', color: 'rgba(245,158,11,ALPHA)' },
+      no_clusters: { label: 'No clusters', color: 'rgba(139,155,176,ALPHA)' }
+    };
+    const OUTCOME_ORDER = ['success', 'failure', 'aborted', 'no_clusters'];
+
+    function outcomeColor(outcome, platform) {
+      const style = OUTCOME_STYLE[outcome] || { color: 'rgba(139,155,176,ALPHA)' };
+      return style.color.replace('ALPHA', platform === 'azure' ? '0.45' : '0.85');
+    }
+
+    function renderPassRate(passRate) {
+      if (passRateChart) {
+        passRateChart.destroy();
+        passRateChart = null;
+      }
+      const pill = $('passRatePill');
+      const overall = passRate && passRate.overall ? passRate.overall : null;
+      if (pill) {
+        if (overall) {
+          pill.textContent = `Overall ${fmtPct(overall.pass_rate_pct)} pass · ${fmtPct(overall.pass_rate_excl_aborted_pct)} excl. aborted · ${overall.total} runs`;
+          pill.hidden = false;
+        } else {
+          pill.hidden = true;
+        }
+      }
+      const daily = passRate && Array.isArray(passRate.daily) ? passRate.daily : [];
+      if (!daily.length) {
+        showChartEmpty('passRateChart', 'passRateEmpty', passRate
+          ? 'No pass-rate data for the selected filters yet.'
+          : 'Pass-rate endpoint unavailable (rollout in progress) — latency panels below are unaffected.');
+        return;
+      }
+
+      const days = [...new Set(daily.map(d => trendDayKey(d.day)).filter(Boolean))].sort();
+      const platforms = [...new Set(daily
+        .filter(d => OUTCOME_ORDER.some(o => isNum(d[o])))
+        .map(d => (d.platform === 'azure' ? 'azure' : 'aws')))];
+      const lookup = new Map();
+      for (const row of daily) {
+        const day = trendDayKey(row.day);
+        if (!day) continue;
+        lookup.set(`${day}\u0000${row.platform === 'azure' ? 'azure' : 'aws'}`, row);
+      }
+
+      // Side-by-side per platform: AWS days and Azure days stack independently
+      // so the two bars for a day never merge into one misleading total.
+      const datasets = [];
+      for (const platform of (platforms.length ? platforms : PLATFORM_ORDER)) {
+        for (const outcome of OUTCOME_ORDER) {
+          const data = days.map(day => {
+            const row = lookup.get(`${day}\u0000${platform}`);
+            return row && isNum(row[outcome]) ? Number(row[outcome]) : null;
+          });
+          if (!data.some(v => isNum(v))) continue;
+          datasets.push({
+            type: 'bar',
+            label: `${platformChartLabel(platform)} · ${OUTCOME_STYLE[outcome].label}`,
+            data,
+            backgroundColor: outcomeColor(outcome, platform),
+            stack: platform,
+            platform,
+            outcome,
+            borderWidth: 0
+          });
+        }
+      }
+
+      if (!datasets.length) {
+        showChartEmpty('passRateChart', 'passRateEmpty', 'No pass-rate data for the selected filters yet.');
+        return;
+      }
+      hideChartEmpty('passRateChart', 'passRateEmpty');
+
+      passRateChart = new Chart($('passRateChart'), {
+        type: 'bar',
+        data: { labels: days.map(d => d.slice(5)), datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          scales: {
+            x: { stacked: true, ticks: { color: '#8b9bb0', maxRotation: 0, autoSkip: true, maxTicksLimit: 20 }, grid: { color: '#24303c' } },
+            y: { stacked: true, beginAtZero: true, title: { display: true, text: 'Runs', color: '#8b9bb0' }, ticks: { color: '#8b9bb0' }, grid: { color: '#24303c' } }
+          },
+          plugins: {
+            legend: { labels: { color: '#e6edf3', boxWidth: 10, boxHeight: 10, font: { size: 10 } } },
+            tooltip: {
+              filter: (item) => isNum(item.parsed.y),
+              callbacks: {
+                label: (c) => `${c.dataset.label}: ${c.parsed.y}`,
+                footer: (items) => {
+                  if (!items.length) return '';
+                  const day = days[items[0].dataIndex];
+                  return platforms.map(platform => {
+                    const row = lookup.get(`${day}\u0000${platform}`);
+                    if (!row) return null;
+                    return `${platformChartLabel(platform)} pass rate: ${fmtPct(row.pass_rate_pct)} (${row.success}/${row.total})`;
+                  }).filter(Boolean).join(' · ');
+                }
+              }
+            }
+          }
+        }
+      });
+    }
+
+    // Inline plugin drawing the 25m slow-mode threshold as a dashed vertical
+    // line across the histogram, positioned inside the matching bucket.
+    function makeSlowThresholdPlugin(seconds, bounds) {
+      return {
+        id: 'slowThreshold',
+        afterDatasetsDraw(chart) {
+          if (!Array.isArray(bounds) || !bounds.length) return;
+          const { ctx, chartArea, scales } = chart;
+          const xScale = scales.x;
+          if (!ctx || !chartArea || !xScale) return;
+          let idx = bounds.findIndex(b => seconds > b.start && seconds <= b.end);
+          let frac = 0;
+          if (idx === -1) {
+            if (seconds > bounds[bounds.length - 1].end) idx = bounds.length - 1;
+            else idx = 0;
+          } else {
+            const b = bounds[idx];
+            frac = b.end > b.start ? (seconds - b.start) / (b.end - b.start) : 0.5;
+          }
+          const x0 = xScale.getPixelForValue(idx);
+          const x1 = xScale.getPixelForValue(Math.min(idx + 1, bounds.length - 1));
+          const px = idx >= bounds.length - 1 ? x0 + (x1 - x0) / 2 : x0 + (x1 - x0) * frac;
+          if (!Number.isFinite(px)) return;
+          ctx.save();
+          ctx.beginPath();
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = 'rgba(239,68,68,0.75)';
+          ctx.lineWidth = 1.5;
+          ctx.moveTo(px, chartArea.top);
+          ctx.lineTo(px, chartArea.bottom);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = 'rgba(252,165,165,0.95)';
+          ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(`slow-mode ${fmtMinShort(seconds)}`, Math.min(px + 5, chartArea.right - 96), chartArea.top + 12);
+          ctx.restore();
+        }
+      };
+    }
+
+    function renderSlowMode(slowMode) {
+      if (slowModeChart) {
+        slowModeChart.destroy();
+        slowModeChart = null;
+      }
+
+      const pill = $('slowModePill');
+      const platforms = slowMode && Array.isArray(slowMode.platforms) ? slowMode.platforms : [];
+      const threshold = slowMode && isNum(slowMode.threshold_sec) ? Number(slowMode.threshold_sec) : 1500;
+      if (pill) {
+        if (platforms.length) {
+          pill.textContent = platforms
+            .map(ps => `${platformChartLabel(ps.platform)} ${fmtPct(ps.slow_pct)} slow (${ps.slow_count}/${ps.total} clusters)`)
+            .join(' · ');
+          pill.hidden = false;
+        } else {
+          pill.hidden = true;
+        }
+      }
+
+      const histogram = slowMode && Array.isArray(slowMode.histogram) ? slowMode.histogram : [];
+      const bounds = [...new Map(histogram
+        .map(h => [`${h.bucket_start_sec}\u0000${h.bucket_end_sec}`, { start: Number(h.bucket_start_sec), end: Number(h.bucket_end_sec) }]))
+        .values()].sort((a, b) => a.start - b.start);
+
+      if (!bounds.length) {
+        showChartEmpty('slowModeChart', 'slowModeEmpty', slowMode
+          ? 'No per-cluster duration histogram for the selected filters yet.'
+          : 'Slow-mode endpoint unavailable (rollout in progress) — latency panels below are unaffected.');
+      } else {
+        hideChartEmpty('slowModeChart', 'slowModeEmpty');
+        const bucketKey = (start, end) => `${start}\u0000${end}`;
+        const counts = new Map();
+        for (const h of histogram) {
+          const key = `${bucketKey(Number(h.bucket_start_sec), Number(h.bucket_end_sec))}\u0000${h.platform === 'azure' ? 'azure' : 'aws'}`;
+          counts.set(key, (counts.get(key) || 0) + (isNum(h.count) ? Number(h.count) : 0));
+        }
+        const labels = bounds.map(b => `${b.start}–${b.end}s`);
+        const datasets = [];
+        for (const platform of PLATFORM_ORDER) {
+          const data = bounds.map(b => counts.get(`${bucketKey(b.start, b.end)}\u0000${platform}`) || 0);
+          if (!data.some(v => v > 0)) continue;
+          datasets.push({
+            type: 'bar',
+            label: `${platformChartLabel(platform)} clusters`,
+            data,
+            backgroundColor: platformChartColor(platform),
+            borderWidth: 0,
+            maxBarThickness: 26
+          });
+        }
+
+        slowModeChart = new Chart($('slowModeChart'), {
+          type: 'bar',
+          data: { labels, datasets },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', intersect: false },
+            scales: {
+              x: { ticks: { color: '#8b9bb0', maxRotation: 0, autoSkip: true, maxTicksLimit: 16 }, grid: { color: '#24303c' } },
+              y: { beginAtZero: true, title: { display: true, text: 'Clusters', color: '#8b9bb0' }, ticks: { color: '#8b9bb0' }, grid: { color: '#24303c' } }
+            },
+            plugins: {
+              legend: { labels: { color: '#e6edf3', boxWidth: 10, boxHeight: 10 } },
+              tooltip: {
+                filter: (item) => isNum(item.parsed.y) && item.parsed.y > 0,
+                callbacks: {
+                  title: (items) => (items.length ? `Bucket ${items[0].label}` : ''),
+                  label: (c) => `${c.dataset.label}: ${c.parsed.y}`
+                }
+              }
+            }
+          },
+          plugins: [makeSlowThresholdPlugin(threshold, bounds)]
+        });
+      }
+
+      const worst = slowMode && Array.isArray(slowMode.worst_runs) ? slowMode.worst_runs : [];
+      renderPagedTable({
+        key: 'slowRuns',
+        rows: worst,
+        tbodyId: 'slowRunsBody',
+        pagerId: 'slowRunsPager',
+        emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No runs with slow clusters in the selected window.</td></tr>',
+        renderRow: (r) => {
+          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const prCell = r.pr_number
+            ? `<button class="link-btn" data-pr="${escapeHtml(r.pr_number)}" onclick="event.stopPropagation(); selectPR(Number(this.dataset.pr))">#${escapeHtml(r.pr_number)}</button>`
+            : '—';
+          const spy = r.spyglass_url
+            ? `<a href="${escapeHtml(r.spyglass_url)}" target="_blank" onclick="event.stopPropagation()">Spyglass</a>`
+            : '—';
+          return `
+            <tr class="clickable" data-build-id="${escapeHtml(r.build_id)}" onclick="showRunDetail(this.dataset.buildId)">
+              <td class="mono">${new Date(r.started_at).toISOString().replace('T', ' ').slice(0, 16)}</td>
+              <td><span class="badge ${pCls}">${escapeHtml(platformChartLabel(r.platform).toUpperCase())}</span></td>
+              <td>${prCell}</td>
+              <td class="mono">${escapeHtml(shortSha(r.base_sha))}</td>
+              <td>${escapeHtml(r.release_version || '—')}</td>
+              <td>${r.slow_clusters}/${r.total_clusters} <span style="color:var(--muted)">(${fmtPct(r.slow_pct)})</span></td>
+              <td>${fmtSec(r.max_sec)}</td>
+              <td>${spy}</td>
+            </tr>
+          `;
+        }
+      });
+    }
+
+    // Control-plane phases render in each platform's own color; data-plane
+    // phases get a distinct hue (teal / violet) so the two planes never blur
+    // together in the stacked bar.
+    const PHASE_PALETTE = {
+      aws: {
+        control_plane: ['rgba(255,153,0,0.88)', 'rgba(255,153,0,0.7)', 'rgba(255,153,0,0.54)', 'rgba(255,153,0,0.4)'],
+        data_plane: ['rgba(20,184,166,0.85)', 'rgba(20,184,166,0.65)', 'rgba(20,184,166,0.48)', 'rgba(20,184,166,0.34)']
+      },
+      azure: {
+        control_plane: ['rgba(56,189,248,0.88)', 'rgba(56,189,248,0.7)', 'rgba(56,189,248,0.54)', 'rgba(56,189,248,0.4)'],
+        data_plane: ['rgba(167,139,250,0.85)', 'rgba(167,139,250,0.65)', 'rgba(167,139,250,0.48)', 'rgba(167,139,250,0.34)']
+      }
+    };
+
+    function phaseColor(platform, plane, idx) {
+      const family = PHASE_PALETTE[platform] && PHASE_PALETTE[platform][plane === 'data_plane' ? 'data_plane' : 'control_plane'];
+      if (!family) return 'rgba(139,155,176,0.6)';
+      return family[Math.min(idx, family.length - 1)];
+    }
+
+    function planeLabel(plane) {
+      return plane === 'data_plane' ? 'Data plane' : 'Control plane';
+    }
+
+    function renderPhases(phases) {
+      if (phaseChart) {
+        phaseChart.destroy();
+        phaseChart = null;
+      }
+      const rows = phases && Array.isArray(phases.phases) ? phases.phases : [];
+      const pill = $('phasePill');
+      if (pill) {
+        const platforms = [...new Set(rows.map(r => r.platform))];
+        if (rows.length) {
+          pill.textContent = `${rows.length} phase samples · ${platforms.map(p => platformChartLabel(p)).join(' vs ')}`;
+          pill.hidden = false;
+        } else {
+          pill.hidden = true;
+        }
+      }
+
+      if (!rows.length) {
+        $('phaseWrap').style.height = '320px';
+        showChartEmpty('phaseChart', 'phaseEmpty', phases
+          ? 'No lifecycle phase durations were recorded for the selected filters yet.'
+          : 'Phase endpoint unavailable (rollout in progress) — other panels are unaffected.');
+        renderPagedTable({
+          key: 'phase',
+          rows: [],
+          tbodyId: 'phaseBody',
+          pagerId: 'phasePager',
+          emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No lifecycle phase data matches the selected filters.</td></tr>',
+          renderRow: () => ''
+        });
+        return;
+      }
+
+      hideChartEmpty('phaseChart', 'phaseEmpty');
+
+      // Chronological phase order is shared by both platforms so the stacks line
+      // up, and the per-plane index drives the shade within each palette.
+      const phaseOrder = new Map();
+      for (const row of rows) {
+        const order = isNum(row.phase_order) ? Number(row.phase_order) : 0;
+        const current = phaseOrder.get(row.phase_name);
+        if (current === undefined || order < current.order) {
+          phaseOrder.set(row.phase_name, { order, plane: row.plane });
+        }
+      }
+      const phaseNames = [...phaseOrder.entries()]
+        .sort((a, b) => a[1].order - b[1].order || a[0].localeCompare(b[0]))
+        .map(([name]) => name);
+
+      const planeIndex = new Map();
+      const seen = { control_plane: 0, data_plane: 0 };
+      for (const name of phaseNames) {
+        const plane = phaseOrder.get(name).plane === 'data_plane' ? 'data_plane' : 'control_plane';
+        planeIndex.set(name, seen[plane]++);
+      }
+
+      const platforms = PLATFORM_ORDER.filter(platform => rows.some(r => r.platform === platform));
+      for (const platform of [...new Set(rows.map(r => r.platform))]) {
+        if (!platforms.includes(platform)) platforms.push(platform);
+      }
+
+      const lookup = new Map();
+      for (const row of rows) {
+        lookup.set(`${row.platform}\u0000${row.phase_name}`, row);
+      }
+
+      const datasets = phaseNames.map((name) => {
+        const plane = phaseOrder.get(name).plane === 'data_plane' ? 'data_plane' : 'control_plane';
+        const idx = planeIndex.get(name) || 0;
+        return {
+          type: 'bar',
+          label: name,
+          data: platforms.map(platform => {
+            const row = lookup.get(`${platform}\u0000${name}`);
+            return row && isNum(row.p50_sec) ? +(Number(row.p50_sec) / 60).toFixed(2) : null;
+          }),
+          backgroundColor: platforms.map(platform => phaseColor(platform, plane, idx)),
+          borderColor: platforms.map(() => '#0f1419'),
+          borderWidth: 1,
+          plane,
+          phaseName: name,
+          stack: 'phases'
+        };
+      });
+
+      $('phaseWrap').style.height = `${Math.max(260, platforms.length * 90 + 60)}px`;
+      phaseChart = new Chart($('phaseChart'), {
+        type: 'bar',
+        data: { labels: platforms.map(platformChartLabel), datasets },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', axis: 'y', intersect: false },
+          scales: {
+            x: { stacked: true, beginAtZero: true, title: { display: true, text: 'Minutes (p50, cumulative)', color: '#8b9bb0' }, ticks: { color: '#8b9bb0' }, grid: { color: '#24303c' } },
+            y: { stacked: true, ticks: { color: '#e6edf3', font: { size: 12 } }, grid: { color: '#24303c' } }
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              filter: (item) => isNum(item.parsed.x),
+              callbacks: {
+                title: (items) => (items.length ? `${items[0].label} lifecycle phases` : ''),
+                label: (c) => {
+                  const row = lookup.get(`${platforms[c.dataIndex]}\u0000${c.dataset.phaseName}`);
+                  const n = row && isNum(row.samples) ? ` · n=${row.samples}` : '';
+                  return `${c.dataset.phaseName} (${planeLabel(c.dataset.plane)}): ${fmtSec(row ? row.p50_sec : null)}${n}`;
+                }
+              }
+            }
+          }
+        }
+      });
+
+      const tableRows = rows.slice().sort((a, b) =>
+        comparePlatforms(a.platform, b.platform) ||
+        (isNum(a.phase_order) ? Number(a.phase_order) : 0) - (isNum(b.phase_order) ? Number(b.phase_order) : 0) ||
+        String(a.phase_name).localeCompare(String(b.phase_name)));
+      renderPagedTable({
+        key: 'phase',
+        rows: tableRows,
+        tbodyId: 'phaseBody',
+        pagerId: 'phasePager',
+        emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No lifecycle phase data matches the selected filters.</td></tr>',
+        renderRow: (r) => {
+          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const plane = r.plane === 'data_plane' ? 'data_plane' : 'control_plane';
+          const planeCls = plane === 'data_plane' ? 'badge-ok' : 'badge-muted';
+          return `
+            <tr>
+              <td><span class="badge ${pCls}">${escapeHtml(platformChartLabel(r.platform).toUpperCase())}</span></td>
+              <td>${isNum(r.phase_order) ? Number(r.phase_order) : '—'}</td>
+              <td class="mono">${escapeHtml(r.phase_name)}</td>
+              <td><span class="badge ${planeCls}">${escapeHtml(planeLabel(plane))}</span></td>
+              <td>${isNum(r.samples) ? Number(r.samples) : '—'}</td>
+              <td>${fmtSec(r.p50_sec)}</td>
+              <td>${fmtSec(r.p95_sec)}</td>
+              <td>${fmtSec(r.mean_sec)}</td>
+            </tr>
+          `;
+        }
+      });
+    }
+
+    function renderBreakdownChart(items) {
+      const ctx = $('breakdownChart');
+      if (breakdownChart) {
+        breakdownChart.destroy();
+        breakdownChart = null;
+      }
+
+      const keyMilestones = [
+        'InfrastructureReady', 'IgnitionEndpointAvailable', 'EtcdAvailable',
+        'KubeAPIServerAvailable', 'AzureInternalLoadBalancerAvailable', 'AzurePrivateEndpointAvailable',
+        'ReachedIgnitionEndpoint', 'Available', 'ControlPlaneVersionCompleted',
+        'DataPlaneConnectionAvailable', 'AllMachinesReady', 'AllNodesHealthy', 'Ready',
+        'ClusterVersionAvailable', 'InitialVersionRollout'
+      ];
+      const filtered = items.filter(i => keyMilestones.includes(i.milestone));
+      const labels = [...new Set(filtered.map(i => i.milestone))];
+      labels.sort((a, b) => {
+        const ma = Math.min(...filtered.filter(x => x.milestone === a).map(x => x.p50_sec));
+        const mb = Math.min(...filtered.filter(x => x.milestone === b).map(x => x.p50_sec));
+        return ma - mb;
+      });
+
+      const awsP50 = labels.map(l => {
+        const hit = filtered.find(i => i.milestone === l && i.platform === 'aws');
+        return hit ? +(hit.p50_sec / 60).toFixed(2) : null;
+      });
+      const azureP50 = labels.map(l => {
+        const hit = filtered.find(i => i.milestone === l && i.platform === 'azure');
+        return hit ? +(hit.p50_sec / 60).toFixed(2) : null;
+      });
+
+      const datasets = [];
+      if (awsP50.some(v => v !== null)) {
+        datasets.push({ label: 'AWS p50 (min)', data: awsP50, backgroundColor: platformChartColor('aws') });
+      }
+      if (azureP50.some(v => v !== null)) {
+        datasets.push({ label: 'Azure p50 (min)', data: azureP50, backgroundColor: platformChartColor('azure') });
+      }
+
+      if (!labels.length || !datasets.length) {
+        $('breakdownWrap').style.height = '340px';
+        showChartEmpty('breakdownChart', 'breakdownEmpty', 'No milestone data for the selected filters.');
+        return;
+      }
+      hideChartEmpty('breakdownChart', 'breakdownEmpty');
+      // Scale the panel so every milestone keeps a readable row when both
+      // platforms are selected (side-by-side bars need a touch more room).
+      $('breakdownWrap').style.height = `${Math.max(340, labels.length * (datasets.length > 1 ? 30 : 24) + 70)}px`;
+
+      breakdownChart = new Chart(ctx, {
+        type: 'bar',
+        data: { labels, datasets },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            x: { beginAtZero: true, title: { display: true, text: 'Minutes (p50)', color: '#8b9bb0' }, ticks: { color: '#8b9bb0' }, grid: { color: '#24303c' } },
+            y: { ticks: { color: '#e6edf3', font: { size: 11 } }, grid: { color: '#24303c' } }
+          },
+          plugins: { legend: { labels: { color: '#e6edf3' } } }
+        }
+      });
+    }
+
+    function podMetricValue(item, metric) {
+      if (!item) return null;
+      const raw = metric === 'ready' ? item.p50_ready_sec : item.p50_since_creation_sec;
+      return isNum(raw) ? Number(raw) : null;
+    }
+
+    function setPodMetric(metric) {
+      if (metric !== 'since_creation' && metric !== 'ready') return;
+      podMetric = metric;
+      const buttons = document.querySelectorAll('#podMetricToggle .seg-btn');
+      for (const btn of buttons) {
+        const active = btn.dataset.metric === metric;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
+      // Re-render from the cached payload so toggling never re-fetches.
+      renderPodBreakdown(podItems);
+    }
+
+    function renderPodBreakdown(items) {
+      podItems = Array.isArray(items) ? items : [];
+      if (podChart) {
+        podChart.destroy();
+        podChart = null;
+      }
+
+      const body = $('podBody');
+      if (!podItems.length) {
+        $('podWrap').style.height = '300px';
+        showChartEmpty('podChart', 'podEmpty', 'No control-plane pod timings have been scraped for the selected filters yet.');
+        body.innerHTML = '<tr><td colspan="10" style="color:var(--muted)">No control-plane pod data matches the selected filters.</td></tr>';
+        hidePager($('podPager'));
+        return;
+      }
+
+      // One axis label per component, with each platform's row attached so the
+      // bars for AWS and Azure land directly beside each other.
+      const grouped = groupByKey(podItems, r => String(r.component));
+      const components = [...grouped.keys()];
+      const groups = new Map();
+      for (const name of components) {
+        const group = {};
+        for (const row of grouped.get(name)) group[String(row.platform)] = row;
+        groups.set(name, group);
+      }
+      const componentGroup = (name) => groups.get(name);
+      const maxMetric = new Map();
+      for (const name of components) {
+        const group = groups.get(name);
+        let max = -Infinity;
+        for (const platform of PLATFORM_ORDER) {
+          const value = podMetricValue(group[platform], podMetric);
+          if (value !== null && value > max) max = value;
+        }
+        maxMetric.set(name, max);
+      }
+      components.sort((a, b) => {
+        const diff = maxMetric.get(b) - maxMetric.get(a);
+        return diff !== 0 ? diff : a.localeCompare(b);
+      });
+
+      const lookup = {};
+      const platforms = PLATFORM_ORDER.filter(platform =>
+        components.some(name => {
+          const group = componentGroup(name);
+          return podMetricValue(group[platform], podMetric) !== null;
+        }));
+
+      const minutes = (sec) => (isNum(sec) ? +(Number(sec) / 60).toFixed(2) : null);
+      const metricName = podMetric === 'ready' ? 'Pod Ready' : 'Since HC Create';
+      const otherName = podMetric === 'ready' ? 'Since HC Create' : 'Pod Ready';
+      const otherMetric = podMetric === 'ready' ? 'since_creation' : 'ready';
+
+      if (!platforms.length) {
+        $('podWrap').style.height = '300px';
+        showChartEmpty('podChart', 'podEmpty', `No ${metricName.toLowerCase()} p50 values are available for the selected filters — try the other metric toggle or a wider window.`);
+      } else {
+        hideChartEmpty('podChart', 'podEmpty');
+        $('podWrap').style.height = `${Math.max(280, components.length * (platforms.length > 1 ? 34 : 26) + 70)}px`;
+
+        const datasets = platforms.map(platform => {
+          lookup[platform] = {};
+          const data = components.map(name => {
+            const row = componentGroup(name)[platform] || null;
+            lookup[platform][name] = row;
+            return minutes(podMetricValue(row, podMetric));
+          });
+          return {
+            label: `${platformChartLabel(platform)} p50 (min)`,
+            data,
+            backgroundColor: platformChartColor(platform),
+            platform,
+            maxBarThickness: 20,
+            borderWidth: 0
+          };
+        });
+
+        podChart = new Chart($('podChart'), {
+          type: 'bar',
+          data: { labels: components, datasets },
+          options: {
+            indexAxis: 'y',
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', axis: 'y', intersect: false },
+            scales: {
+              x: { beginAtZero: true, title: { display: true, text: `Minutes (p50 ${metricName})`, color: '#8b9bb0' }, ticks: { color: '#8b9bb0' }, grid: { color: '#24303c' } },
+              y: { ticks: { color: '#e6edf3', font: { size: 11 } }, grid: { color: '#24303c' } }
+            },
+            plugins: {
+              legend: { labels: { color: '#e6edf3' } },
+              tooltip: {
+                filter: (item) => isNum(item.parsed.x),
+                callbacks: {
+                  label: (c) => {
+                    const name = components[c.dataIndex];
+                    const platform = c.dataset.platform;
+                    const row = lookup[platform] ? lookup[platform][name] : null;
+                    if (!row) return '';
+                    const primary = fmtSec(podMetricValue(row, podMetric));
+                    const secondary = fmtSec(podMetricValue(row, otherMetric));
+                    return `${platformChartLabel(platform)} · p50 ${metricName}: ${primary} (p50 ${otherName}: ${secondary})`;
+                  }
+                }
+              }
+            }
+          }
+        });
+      }
+
+      // Table follows the chart order: component (slowest first), then platform,
+      // so AWS and Azure rows for a component sit directly adjacent.
+      const tableRows = [];
+      for (const name of components) {
+        const group = componentGroup(name);
+        for (const platform of PLATFORM_ORDER) {
+          if (group[platform]) tableRows.push(group[platform]);
+        }
+        for (const platform of Object.keys(group)) {
+          if (!PLATFORM_ORDER.includes(platform)) tableRows.push(group[platform]);
+        }
+      }
+      renderPagedTable({
+        key: 'pod',
+        rows: tableRows,
+        tbodyId: 'podBody',
+        pagerId: 'podPager',
+        emptyHtml: '<tr><td colspan="10" style="color:var(--muted)">No control-plane pod data matches the selected filters.</td></tr>',
+        renderRow: (r) => {
+          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          return `
+            <tr>
+              <td><span class="badge ${pCls}">${escapeHtml(platformChartLabel(r.platform).toUpperCase())}</span></td>
+              <td class="mono">${escapeHtml(r.component)}</td>
+              <td>${r.samples}</td>
+              <td>${fmtSec(r.p50_ready_sec)}</td>
+              <td>${fmtSec(r.p95_ready_sec)}</td>
+              <td>${fmtSec(r.p50_since_creation_sec)}</td>
+              <td>${fmtSec(r.p95_since_creation_sec)}</td>
+              <td>${fmtRestarts(r.avg_restarts)}</td>
+              <td>${fmtPct(r.restart_rate_pct)}</td>
+              <td class="mono" style="font-size:0.75rem">${escapeHtml(r.top_restart_reason || '—')}</td>
+            </tr>
+          `;
+        }
+      });
+    }
+
+    function teardownTotalP50(item) {
+      if (!item) return null;
+      if (isNum(item.p50_total_destroy_sec)) return Number(item.p50_total_destroy_sec);
+      const hc = isNum(item.p50_hc_destroy_sec) ? Number(item.p50_hc_destroy_sec) : null;
+      const infra = isNum(item.p50_infra_destroy_sec) ? Number(item.p50_infra_destroy_sec) : null;
+      if (hc === null) return infra;
+      if (infra === null) return hc;
+      return hc + infra;
+    }
+
+    function renderTeardown(stats) {
+      if (teardownChart) {
+        teardownChart.destroy();
+        teardownChart = null;
+      }
+
+      const body = $('teardownBody');
+      const rows = Array.isArray(stats) ? stats : [];
+      if (!rows.length) {
+        $('teardownWrap').style.height = '300px';
+        showChartEmpty('teardownChart', 'teardownEmpty', 'No HostedCluster teardown observations have been scraped for the selected filters yet.');
+        body.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">No teardown data matches the selected filters.</td></tr>';
+        hidePager($('teardownPager'));
+        return;
+      }
+
+      // One axis label per variant, with each platform's destroy stack attached
+      // so AWS's HC+Infra stack sits beside Azure's for the same variant.
+      const grouped = groupByKey(rows, r => String(r.variant));
+      const variants = [...grouped.keys()];
+      const groups = new Map();
+      for (const name of variants) {
+        const group = {};
+        for (const row of grouped.get(name)) group[String(row.platform)] = row;
+        groups.set(name, group);
+      }
+      const variantGroup = (name) => groups.get(name);
+
+      const maxTotal = new Map();
+      for (const name of variants) {
+        let max = -Infinity;
+        for (const platform of PLATFORM_ORDER) {
+          const total = teardownTotalP50(variantGroup(name)[platform]);
+          if (total !== null && total > max) max = total;
+        }
+        maxTotal.set(name, max);
+      }
+      variants.sort((a, b) => {
+        const diff = maxTotal.get(b) - maxTotal.get(a);
+        return diff !== 0 ? diff : a.localeCompare(b);
+      });
+
+      const platforms = PLATFORM_ORDER.filter(platform =>
+        variants.some(name => {
+          const item = variantGroup(name)[platform];
+          return Boolean(item) && (isNum(item.p50_hc_destroy_sec) || isNum(item.p50_infra_destroy_sec));
+        }));
+
+      const minutes = (sec) => (isNum(sec) ? +(Number(sec) / 60).toFixed(2) : null);
+
+      if (!platforms.length) {
+        $('teardownWrap').style.height = '300px';
+        showChartEmpty('teardownChart', 'teardownEmpty', 'Teardown timings were recorded but no destroy durations are available yet.');
+      } else {
+        $('teardownWrap').style.height = `${Math.max(280, variants.length * (platforms.length > 1 ? 48 : 36) + 70)}px`;
+        hideChartEmpty('teardownChart', 'teardownEmpty');
+
+        const lookup = {};
+        const datasets = [];
+        for (const platform of platforms) {
+          lookup[platform] = {};
+          for (const name of variants) lookup[platform][name] = variantGroup(name)[platform] || null;
+          const label = platformChartLabel(platform);
+          // Each platform gets its own stack id: datasets sharing a stack id
+          // pile up, distinct ids render side by side per variant.
+          datasets.push({
+            label: `${label} · HC Destroy p50 (min)`,
+            data: variants.map(name => minutes(lookup[platform][name] ? lookup[platform][name].p50_hc_destroy_sec : null)),
+            backgroundColor: platformChartColor(platform, 'solid'),
+            stack: platform,
+            platform,
+            secField: 'p50_hc_destroy_sec',
+            borderWidth: 0
+          });
+          datasets.push({
+            label: `${label} · Infra Destroy p50 (min)`,
+            data: variants.map(name => minutes(lookup[platform][name] ? lookup[platform][name].p50_infra_destroy_sec : null)),
+            backgroundColor: platformChartColor(platform, 'faint'),
+            stack: platform,
+            platform,
+            secField: 'p50_infra_destroy_sec',
+            borderWidth: 0
+          });
+        }
+
+        teardownChart = new Chart($('teardownChart'), {
+          type: 'bar',
+          data: { labels: variants, datasets },
+          options: {
+            indexAxis: 'y',
+            responsive: true,
+            maintainAspectRatio: false,
+            interaction: { mode: 'index', axis: 'y', intersect: false },
+            scales: {
+              x: { stacked: true, beginAtZero: true, title: { display: true, text: 'Minutes (p50)', color: '#8b9bb0' }, ticks: { color: '#8b9bb0' }, grid: { color: '#24303c' } },
+              y: { stacked: true, ticks: { color: '#e6edf3', font: { size: 11 } }, grid: { color: '#24303c' } }
+            },
+            plugins: {
+              legend: { labels: { color: '#e6edf3' } },
+              tooltip: {
+                filter: (item) => isNum(item.parsed.x),
+                callbacks: {
+                  label: (c) => {
+                    const name = variants[c.dataIndex];
+                    const row = lookup[c.dataset.platform] ? lookup[c.dataset.platform][name] : null;
+                    if (!row) return '';
+                    const raw = row[c.dataset.secField];
+                    if (!isNum(raw)) return '';
+                    return `${c.dataset.label}: ${fmtSec(raw)}`;
+                  },
+                  footer: (items) => {
+                    if (!items.length) return '';
+                    const name = variants[items[0].dataIndex];
+                    const totals = platforms
+                      .map(platform => {
+                        const total = teardownTotalP50(lookup[platform][name]);
+                        return total === null ? null : `${platformChartLabel(platform)} total: ${fmtSec(total)}`;
+                      })
+                      .filter(Boolean);
+                    return totals.join(' · ');
+                  }
+                }
+              }
+            }
+          }
+        });
+      }
+
+      // Table follows the chart order: variant (slowest total first), then
+      // platform, so AWS and Azure rows for a variant sit directly adjacent.
+      const tableRows = [];
+      for (const name of variants) {
+        const group = variantGroup(name);
+        for (const platform of PLATFORM_ORDER) {
+          if (group[platform]) tableRows.push(group[platform]);
+        }
+        for (const platform of Object.keys(group)) {
+          if (!PLATFORM_ORDER.includes(platform)) tableRows.push(group[platform]);
+        }
+      }
+      renderPagedTable({
+        key: 'teardown',
+        rows: tableRows,
+        tbodyId: 'teardownBody',
+        pagerId: 'teardownPager',
+        emptyHtml: '<tr><td colspan="7" style="color:var(--muted)">No teardown data matches the selected filters.</td></tr>',
+        renderRow: (r) => {
+          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          return `
+            <tr>
+              <td><span class="badge ${pCls}">${escapeHtml(platformChartLabel(r.platform).toUpperCase())}</span></td>
+              <td>${escapeHtml(r.variant)}</td>
+              <td>${r.samples}</td>
+              <td>${r.succeeded_count}/${r.samples}</td>
+              <td>${pairSec(r.p50_hc_destroy_sec, r.p95_hc_destroy_sec)}</td>
+              <td>${pairSec(r.p50_infra_destroy_sec, r.p95_infra_destroy_sec)}</td>
+              <td>${pairSec(r.p50_total_destroy_sec, r.p95_total_destroy_sec)}</td>
+            </tr>
+          `;
+        }
+      });
+    }
+
+    function percentile(sorted, p) {
+      if (!sorted.length) return null;
+      const idx = (sorted.length - 1) * p;
+      const lo = Math.floor(idx);
+      const hi = Math.ceil(idx);
+      return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+    }
+
+    // Variant stats come from /api/v1/variants (server-side percentiles over the
+    // full window). Only if that endpoint has not landed yet do we fall back to
+    // recomputing them from the (possibly truncated) trend points.
+    function variantRowsFromServer(payload) {
+      const list = Array.isArray(payload) ? payload : (payload && Array.isArray(payload.variants) ? payload.variants : null);
+      if (!list || !list.length) return null;
+      return list
+        .filter(v => v && v.variant)
+        .map(v => ({
+          platform: v.platform,
+          variant: v.variant,
+          samples: isNum(v.samples) ? Number(v.samples) : 0,
+          p50: isNum(v.p50_sec) ? Number(v.p50_sec) : null,
+          p95: isNum(v.p95_sec) ? Number(v.p95_sec) : null,
+          min: isNum(v.min_sec) ? Number(v.min_sec) : null,
+          max: isNum(v.max_sec) ? Number(v.max_sec) : null
+        }));
+    }
+
+    function variantRowsFromPoints(points) {
+      const groups = new Map();
+      for (const pt of points) {
+        const key = `${pt.platform}\u0000${pt.variant}`;
+        if (!groups.has(key)) groups.set(key, { platform: pt.platform, variant: pt.variant, values: [] });
+        groups.get(key).values.push(pt.duration_seconds);
+      }
+      return [...groups.values()].map(g => {
+        const sorted = g.values.slice().sort((a, b) => a - b);
+        return {
+          platform: g.platform,
+          variant: g.variant,
+          samples: sorted.length,
+          p50: percentile(sorted, 0.5),
+          p95: percentile(sorted, 0.95),
+          min: sorted[0],
+          max: sorted[sorted.length - 1]
+        };
+      });
+    }
+
+    function renderVariantComparison(points, variants) {
+      const rows = variantRowsFromServer(variants) || variantRowsFromPoints(points);
+
+      // Group by variant: order variants by their fastest platform p50 so the
+      // quickest variants lead, then keep each variant's AWS/Azure rows adjacent.
+      const variantBest = new Map();
+      for (const r of rows) {
+        const p50 = isNum(r.p50) ? Number(r.p50) : Infinity;
+        const current = variantBest.get(r.variant);
+        if (current === undefined || p50 < current) variantBest.set(r.variant, p50);
+      }
+      const variantRank = new Map();
+      [...variantBest.keys()]
+        .sort((a, b) => (variantBest.get(a) - variantBest.get(b)) || a.localeCompare(b))
+        .forEach((name, idx) => variantRank.set(name, idx));
+      rows.sort((a, b) =>
+        variantRank.get(a.variant) - variantRank.get(b.variant) || comparePlatforms(a.platform, b.platform));
+
+      renderPagedTable({
+        key: 'variant',
+        rows,
+        tbodyId: 'variantBody',
+        pagerId: 'variantPager',
+        emptyHtml: '<tr><td colspan="7" style="color:var(--muted)">No variant data matches the selected filters.</td></tr>',
+        renderRow: (r) => {
+          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          return `
+            <tr class="clickable" data-variant="${escapeHtml(r.variant)}" onclick="selectVariant(this.dataset.variant)">
+              <td><span class="badge ${pCls}">${escapeHtml(r.platform.toUpperCase())}</span></td>
+              <td>${escapeHtml(r.variant)}</td>
+              <td>${r.samples}</td>
+              <td>${fmtSec(r.p50)}</td>
+              <td>${fmtSec(r.p95)}</td>
+              <td>${fmtSec(r.min)}</td>
+              <td>${fmtSec(r.max)}</td>
+            </tr>
+          `;
+        }
+      });
+    }
+
+    function selectVariant(variant) {
+      const sel = $('variantSel');
+      if (![...sel.options].some(o => o.value === variant)) {
+        const opt = document.createElement('option');
+        opt.value = variant;
+        opt.textContent = variant;
+        sel.appendChild(opt);
+      }
+      sel.value = variant;
+      refreshFiltered();
+    }
+
+    // Recent Scraped Prow Runs is paginated server-side: /api/v1/runs returns
+    // one limit-sized page plus (when the server supports it) the total match
+    // count. renders from the full payload so the pager can show "of Z".
+    function renderRuns(data) {
+      const payload = Array.isArray(data) ? { runs: data } : (data || {});
+      const runs = Array.isArray(payload.runs) ? payload.runs : [];
+      const offset = isNum(payload.offset) ? Number(payload.offset) : (runsPage - 1) * runsPageSize;
+      runsTotal = isNum(payload.total) ? Number(payload.total) : offset + runs.length;
+
+      const body = $('runsBody');
+      if (!runs.length) {
+        // If the active page fell past the end (e.g. filters shrank the set),
+        // jump back to the last page instead of showing an empty table.
+        const totalPages = Math.max(1, Math.ceil(runsTotal / runsPageSize));
+        if (runsTotal > 0 && runsPage > 1 && totalPages !== runsPage) {
+          loadRunsPage(totalPages);
+          return;
+        }
+        body.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">No Prow runs match the selected filters.</td></tr>';
+        hidePager($('runsPager'));
+        return;
+      }
+      body.innerHTML = runs.map(r => {
+        const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+        const rCls = r.result === 'SUCCESS' ? 'badge-ok' : 'badge-fail';
+        const prText = r.pr_number
+          ? `<button class="link-btn" data-pr="${escapeHtml(r.pr_number)}" onclick="event.stopPropagation(); selectPR(Number(this.dataset.pr))">#${escapeHtml(r.pr_number)}</button> <span style="color:var(--muted)">${escapeHtml((r.pr_title || '').slice(0, 55))}</span>`
+          : '—';
+        const githubLink = r.pr_number
+          ? ` · <a href="https://github.com/openshift/hypershift/pull/${escapeHtml(r.pr_number)}" target="_blank" onclick="event.stopPropagation()">GitHub</a>`
+          : '';
+        return `
+          <tr class="clickable" data-build-id="${escapeHtml(r.build_id)}" onclick="showRunDetail(this.dataset.buildId)">
+            <td class="mono">${new Date(r.started_at).toISOString().replace('T', ' ').slice(0, 16)}</td>
+            <td><span class="badge ${pCls}">${escapeHtml(String(r.platform).toUpperCase())}</span></td>
+            <td>${prText}</td>
+            <td><span class="badge ${rCls}">${escapeHtml(r.result)}</span></td>
+            <td>${r.cluster_count}</td>
+            <td>${fmtSec(r.duration_seconds)}</td>
+            <td><a href="${escapeHtml(r.spyglass_url)}" target="_blank" onclick="event.stopPropagation()">Spyglass</a>${githubLink}</td>
+          </tr>
+        `;
+      }).join('');
+      renderRunsPager();
+    }
+
+    function renderRunsPager() {
+      const pager = $('runsPager');
+      if (!pager) return;
+      const total = runsTotal;
+      if (total <= 0) {
+        hidePager(pager);
+        return;
+      }
+      const totalPages = Math.max(1, Math.ceil(total / runsPageSize));
+      const page = Math.min(Math.max(runsPage, 1), totalPages);
+      const from = (page - 1) * runsPageSize + 1;
+      const to = Math.min(page * runsPageSize, total);
+      pagerBar(pager, {
+        page,
+        totalPages,
+        pageSize: runsPageSize,
+        from,
+        to,
+        total,
+        onPrev: 'runsStepPage(-1)',
+        onNext: 'runsStepPage(1)',
+        onSize: 'setRunsPageSize(this.value)'
+      });
+    }
+
+    function runsStepPage(delta) {
+      loadRunsPage(runsPage + delta);
+    }
+
+    // Rows-per-page change for Recent Runs: reset to page 1 and refetch that
+    // page from /api/v1/runs (force bypasses the same-page early return).
+    function setRunsPageSize(raw) {
+      const size = Number(raw);
+      if (!PAGE_SIZE_OPTIONS.includes(size) || size === runsPageSize) return;
+      runsPageSize = size;
+      runsPage = 1;
+      loadRunsPage(1, true);
+    }
+
+    // fetch ONLY the runs page (current filters, new offset) so paging never
+    // re-queries charts or summary. runsPageSeq discards stale responses.
+    // force re-fetches page 1 after a rows-per-page change even when the page
+    // number is unchanged.
+    async function loadRunsPage(nextPage, force) {
+      const totalPages = Math.max(1, Math.ceil(runsTotal / runsPageSize));
+      if (!Number.isInteger(nextPage) || nextPage < 1 || nextPage > totalPages) return;
+      if (nextPage === runsPage && !force) return;
+      runsPage = nextPage;
+      const params = currentParams();
+      params.set('limit', String(runsPageSize));
+      params.set('offset', String((runsPage - 1) * runsPageSize));
+      const seq = ++runsPageSeq;
+      const body = $('runsBody');
+      hidePager($('runsPager'));
+      body.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Loading runs…</td></tr>';
+      try {
+        const data = await fetchJSON(`/api/v1/runs?${params.toString()}`);
+        if (seq !== runsPageSeq) return;
+        renderRuns(data);
+        syncUrl();
+      } catch (err) {
+        if (seq !== runsPageSeq) return;
+        body.innerHTML = `<tr><td colspan="7" style="color:var(--fail)">${escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+
+    function selectPR(pr) {
+      if (!Number.isInteger(pr) || pr <= 0) return;
+      currentPR = pr;
+      $('prInput').value = pr;
+      syncUrl();
+      const panel = $('prPanel');
+      if (panel && panel.scrollIntoView) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      loadPRReport(pr, requestSeq);
+    }
+
+    function comparePR() {
+      const raw = $('prInput').value.trim();
+      const pr = Number(raw);
+      if (!raw || !Number.isInteger(pr) || pr <= 0) {
+        showError('Enter a positive PR number to compare against the main baseline.');
+        return;
+      }
+      clearError();
+      selectPR(pr);
+    }
+
+    function clearPR() {
+      currentPR = null;
+      prMarkdown = '';
+      $('prInput').value = '';
+      $('prVerdict').hidden = true;
+      $('prCopyBtn').hidden = true;
+      $('prSummary').textContent = 'Enter a PR number, or click a PR in Recent Scraped Prow Runs, to compare it against the main baseline.';
+      $('prBody').innerHTML = '';
+      hidePager($('prPager'));
+      syncUrl();
+    }
+
+    async function loadPRReport(pr, seq) {
+      const body = $('prBody');
+      hidePager($('prPager'));
+      body.innerHTML = `<tr><td colspan="8" style="color:var(--muted)">Loading PR #${escapeHtml(pr)} report…</td></tr>`;
+      let report;
+      try {
+        report = await fetchJSON(`/api/v1/pr/${encodeURIComponent(pr)}/report?${prReportParams().toString()}`);
+      } catch (err) {
+        if (seq !== undefined && seq !== requestSeq) return;
+        prMarkdown = '';
+        $('prVerdict').hidden = true;
+        $('prCopyBtn').hidden = true;
+        $('prSummary').textContent = `Could not load the report for PR #${pr}.`;
+        hidePager($('prPager'));
+        body.innerHTML = `<tr><td colspan="8" style="color:var(--fail)">${escapeHtml(err.message)}</td></tr>`;
+        return;
+      }
+      if (seq !== undefined && seq !== requestSeq) return;
+      renderPRReport(report);
+    }
+
+    function renderPRReport(report) {
+      prMarkdown = report.markdown || '';
+      const verdict = report.verdict || 'no_data';
+      const pill = $('prVerdict');
+      pill.className = `pill pill-${verdict}`;
+      pill.textContent = verdictLabel(verdict);
+      pill.hidden = false;
+      $('prCopyBtn').hidden = !prMarkdown;
+
+      const comparisons = report.comparisons || [];
+      $('prSummary').textContent =
+        `PR #${report.pr_number} · baseline: main p50/p95 over last ${report.baseline_days}d · ` +
+        `${comparisons.length} comparison(s) · ${report.regression_count} regression(s) · ${report.improvement_count} improvement(s)`;
+
+      const body = $('prBody');
+      if (!comparisons.length) {
+        body.innerHTML = '<tr><td colspan="8" style="color:var(--muted)">No HostedCluster/NodePool milestone samples were found for this PR.</td></tr>';
+        hidePager($('prPager'));
+        return;
+      }
+      // Group the report so a variant's platforms sit together: variant, then
+      // lifecycle milestone order, then platform (AWS before Azure).
+      const milestoneRank = (name) => {
+        const idx = MILESTONE_PRIORITY.indexOf(name);
+        return idx === -1 ? MILESTONE_PRIORITY.length : idx;
+      };
+      const sortedComparisons = comparisons.slice().sort((a, b) =>
+        String(a.variant).localeCompare(String(b.variant)) ||
+        milestoneRank(a.milestone) - milestoneRank(b.milestone) ||
+        String(a.milestone).localeCompare(String(b.milestone)) ||
+        comparePlatforms(a.platform, b.platform));
+      renderPagedTable({
+        key: 'pr',
+        rows: sortedComparisons,
+        tbodyId: 'prBody',
+        pagerId: 'prPager',
+        emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No HostedCluster/NodePool milestone samples were found for this PR.</td></tr>',
+        renderRow: (c) => {
+          const pCls = c.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const deltaCls = c.status === 'regression' ? 'delta-up' : (c.status === 'improvement' ? 'delta-down' : '');
+          const delta = c.delta_sec === null || c.delta_sec === undefined
+            ? '—'
+            : `<span class="${deltaCls}">${signedSec(c.delta_sec)} (${signedPct(c.delta_pct)})</span>`;
+          const run = c.spyglass_url
+            ? `<a href="${escapeHtml(c.spyglass_url)}" target="_blank">Spyglass</a>`
+            : '—';
+          return `
+            <tr>
+              <td><span class="badge ${pCls}">${escapeHtml(String(c.platform).toUpperCase())}</span></td>
+              <td>${escapeHtml(c.variant)}</td>
+              <td>${escapeHtml(c.milestone)}</td>
+              <td>${fmtSec(c.pr_duration_sec)}</td>
+              <td>${pairSec(c.baseline_p50_sec, c.baseline_p95_sec)}</td>
+              <td>${delta}</td>
+              <td><span class="badge ${statusBadgeClass(c.status)}">${escapeHtml(statusLabel(c.status))}</span></td>
+              <td>${run}</td>
+            </tr>
+          `;
+        }
+      });
+    }
+
+    async function copyPRMarkdown() {
+      if (!prMarkdown) return;
+      const btn = $('prCopyBtn');
+      let copied = false;
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(prMarkdown);
+          copied = true;
+        }
+      } catch (_) {
+        copied = false;
+      }
+      if (!copied) copied = copyViaTextarea(prMarkdown);
+      btn.textContent = copied ? 'Copied!' : 'Copy failed';
+      setTimeout(() => { btn.textContent = 'Copy Markdown'; }, 1500);
+    }
+
+    function copyViaTextarea(text) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function showRunDetail(buildID) {
+      const drawer = $('runDrawer');
+      drawer.classList.add('open');
+      drawer.innerHTML = 'Loading build details...';
+      // Keep the drawer addressable so a shared link reopens this exact run.
+      openRunID = buildID;
+      syncUrl();
+      let d;
+      try {
+        d = await fetchJSON(`/api/v1/runs/${encodeURIComponent(buildID)}`);
+      } catch (err) {
+        drawer.innerHTML = `<div style="color:var(--fail)">Could not load build ${escapeHtml(buildID)}: ${escapeHtml(err.message)}</div>`;
+        return;
+      }
+      const rows = (d.clusters || []).map(c => {
+        const miles = (c.milestones || []).filter(m => !m.flapped_likely)
+          .map(m => `<span class="mono">${m.milestone}=${fmtSec(m.duration_seconds)}</span>`).join(' · ');
+        return `
+          <tr>
+            <td><strong>${escapeHtml(c.variant)}</strong><div class="mono" style="color:var(--muted)">${escapeHtml(c.cluster_name)}</div></td>
+            <td>${fmtSec(c.control_plane_ready_sec)}</td>
+            <td>${fmtSec(c.nodepool_ready_sec)}</td>
+            <td>${fmtSec(c.initial_version_ready_sec)}</td>
+            <td style="font-size:0.75rem;color:var(--muted)">${miles}</td>
+          </tr>
+        `;
+      }).join('');
+      drawer.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div><strong>Build ${d.run.build_id}</strong> · ${d.run.job_name} · <a href="${d.run.spyglass_url}" target="_blank">Open Spyglass</a></div>
+          <button class="btn" onclick="closeRunDetail()">Close</button>
+        </div>
+        <table>
+          <thead><tr><th>Variant</th><th>CP Ready</th><th>NodePool Ready</th><th>Full Startup</th><th>Milestones</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="5">No HostedCluster YAML artifacts dumped for this build.</td></tr>'}</tbody>
+        </table>
+      `;
+    }
+
+    function closeRunDetail() {
+      $('runDrawer').classList.remove('open');
+      openRunID = null;
+      syncUrl();
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function onFilterChange() {
+      if (fullVariants.length) rebuildVariantOptions();
+      refreshFiltered();
+    }
+
+    applyUrlParams();
+    for (const id of FILTER_IDS) $(id).addEventListener('change', onFilterChange);
+    refreshFiltered();
+  </script>
+</body>
+</html>
