@@ -685,8 +685,8 @@ func TestScrapeJobScrapesMultiVariantBuild(t *testing.T) {
 		requireMilestone(t, ct, "HostedCluster", "Available")
 	}
 
-	if fetched := len(src.fetchCallsSnapshot()); fetched != 6 {
-		t.Errorf("FetchObject calls = %d, want 6 (one HostedCluster + one NodePool per variant, the destroy-guests probe, and the metrics dump probe)", fetched)
+	if fetched := len(src.fetchCallsSnapshot()); fetched != 7 {
+		t.Errorf("FetchObject calls = %d, want 7 (one HostedCluster + one NodePool per variant, the destroy-guests probe, and the .json + .json.gz metrics dump probes)", fetched)
 	}
 }
 
@@ -819,12 +819,10 @@ func TestScrapeJobConcurrentWorkers(t *testing.T) {
 	}
 }
 
-// gzippedQueryRange builds a gzip-compressed Prometheus query_range response
-// carrying one tracked series per lifecycle gauge.
-func gzippedQueryRange(t *testing.T) []byte {
-	t.Helper()
-
-	payload := []byte(`{
+// queryRangePayload is a Prometheus query_range response carrying two tracked
+// series for a single cluster.
+func queryRangePayload() []byte {
+	return []byte(`{
 		"status": "success",
 		"data": {
 			"resultType": "matrix",
@@ -832,7 +830,8 @@ func gzippedQueryRange(t *testing.T) []byte {
 				{
 					"metric": {
 						"__name__": "hypershift_cluster_waiting_initial_availability_duration_seconds",
-						"namespace": "clusters",
+						"exported_namespace": "clusters",
+						"namespace": "hypershift",
 						"name": "public-a9258745dd"
 					},
 					"values": [[1700000000, "120"], [1700000060, "300.5"]]
@@ -840,7 +839,8 @@ func gzippedQueryRange(t *testing.T) []byte {
 				{
 					"metric": {
 						"__name__": "hypershift_cluster_initial_rolling_out_duration_seconds",
-						"namespace": "clusters",
+						"exported_namespace": "clusters",
+						"namespace": "hypershift",
 						"name": "public-a9258745dd"
 					},
 					"values": [[1700000000, "42"]]
@@ -848,10 +848,15 @@ func gzippedQueryRange(t *testing.T) []byte {
 			]
 		}
 	}`)
+}
+
+// gzippedQueryRange builds a gzip-compressed Prometheus query_range response.
+func gzippedQueryRange(t *testing.T) []byte {
+	t.Helper()
 
 	var buf bytes.Buffer
 	zw := gzip.NewWriter(&buf)
-	if _, err := zw.Write(payload); err != nil {
+	if _, err := zw.Write(queryRangePayload()); err != nil {
 		t.Fatalf("gzip write: %v", err)
 	}
 	if err := zw.Close(); err != nil {
@@ -885,28 +890,64 @@ func TestScrapeJobWithoutPrometheusMetricsDump(t *testing.T) {
 		t.Errorf("saved %d prom observations for a missing metrics dump, want 0", len(obs))
 	}
 
-	wantObj := promMetricsObjectPath(gcsPrefixFor(buildID), testJob.Target)
-	found := false
+	candidates := promMetricsObjectPaths(gcsPrefixFor(buildID), testJob.Target)
+	probed := make(map[string]bool)
 	for _, obj := range src.fetchCallsSnapshot() {
-		if obj == wantObj {
-			found = true
-			break
-		}
+		probed[obj] = true
 	}
-	if !found {
-		t.Errorf("scraper did not probe metrics dump %q", wantObj)
+	for _, want := range candidates {
+		if !probed[want] {
+			t.Errorf("scraper did not probe metrics dump %q", want)
+		}
 	}
 }
 
 func TestScrapeJobImportsPrometheusMetricsDump(t *testing.T) {
-	const buildID = "build-prom-dump"
+	tests := []struct {
+		name string
+		raw  func(*testing.T) []byte
+	}{
+		{name: "plain JSON", raw: func(*testing.T) []byte { return queryRangePayload() }},
+		{name: "gzipped content served at .json", raw: gzippedQueryRange},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			const buildID = "build-prom-dump"
+
+			src := newFakeArtifactSource()
+			src.builds = []gcs.BuildSummary{testBuild(buildID)}
+			addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+				variantFixture{dir: "public-114c483186/", name: "public-a9258745dd"},
+			)
+			src.objectData[promMetricsObjectPaths(gcsPrefixFor(buildID), testJob.Target)[0]] = tc.raw(t)
+			st := newFakeRunStore()
+
+			stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+			if err != nil {
+				t.Fatalf("ScrapeJob returned error: %v", err)
+			}
+			if stats.Scraped != 1 || stats.Failed != 0 {
+				t.Errorf("stats = %+v, want Scraped=1 Failed=0", stats)
+			}
+
+			assertPromObservations(t, st.promObservationsSnapshot()[buildID])
+		})
+	}
+}
+
+func TestScrapeJobImportsPrometheusMetricsDumpFallback(t *testing.T) {
+	const buildID = "build-prom-dump-fallback"
 
 	src := newFakeArtifactSource()
 	src.builds = []gcs.BuildSummary{testBuild(buildID)}
 	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
 		variantFixture{dir: "public-114c483186/", name: "public-a9258745dd"},
 	)
-	src.objectData[promMetricsObjectPath(gcsPrefixFor(buildID), testJob.Target)] = gzippedQueryRange(t)
+	// Primary .json is absent -> FakeArtifactSource returns gcs.ErrNotFound; the
+	// .json.gz fallback carries the data.
+	candidates := promMetricsObjectPaths(gcsPrefixFor(buildID), testJob.Target)
+	src.objectData[candidates[1]] = gzippedQueryRange(t)
 	st := newFakeRunStore()
 
 	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
@@ -918,6 +959,52 @@ func TestScrapeJobImportsPrometheusMetricsDump(t *testing.T) {
 	}
 
 	obs := st.promObservationsSnapshot()[buildID]
+	if len(obs) != 2 {
+		t.Fatalf("saved %d prom observations, want 2", len(obs))
+	}
+	assertPromObservations(t, obs)
+}
+
+func TestScrapeJobPrometheusMetricsDumpNonNotFoundError(t *testing.T) {
+	const buildID = "build-prom-dump-err"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: "public-a9258745dd"},
+	)
+	candidates := promMetricsObjectPaths(gcsPrefixFor(buildID), testJob.Target)
+	// A non-not-found error on the primary must be warned about, must not fail
+	// the scrape, and must not fall through to the .gz fallback.
+	src.objectErr[candidates[0]] = errors.New("permission denied")
+	src.objectData[candidates[1]] = gzippedQueryRange(t)
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Scraped=1 Failed=0", stats)
+	}
+	if runs, _ := st.snapshot(); len(runs) != 1 {
+		t.Errorf("saved %d runs, want 1", len(runs))
+	}
+	if obs := st.promObservationsSnapshot()[buildID]; len(obs) != 0 {
+		t.Errorf("saved %d prom observations, want 0 (no fallback on non-not-found error)", len(obs))
+	}
+	for _, obj := range src.fetchCallsSnapshot() {
+		if obj == candidates[1] {
+			t.Errorf("scraper fell through to fallback %q after a non-not-found error", obj)
+		}
+	}
+}
+
+// assertPromObservations checks the two observations produced by
+// queryRangePayload, including the exported_namespace label resolution.
+func assertPromObservations(t *testing.T, obs []promdump.Observation) {
+	t.Helper()
+
 	if len(obs) != 2 {
 		t.Fatalf("saved %d prom observations, want 2", len(obs))
 	}

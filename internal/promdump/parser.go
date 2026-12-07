@@ -78,7 +78,50 @@ func Parse(raw []byte) ([]Observation, error) {
 			observations = append(observations, obs)
 		}
 	}
-	return observations, nil
+	return dedupeObservations(observations), nil
+}
+
+// observationKey identifies the prom_observations UNIQUE constraint columns
+// other than build_id: (metric_name, cluster_namespace, cluster_name,
+// condition).
+type observationKey struct {
+	metricName       string
+	clusterNamespace string
+	clusterName      string
+	condition        string
+}
+
+// dedupeObservations collapses duplicate observations that share an
+// observationKey. The hypershift-operator runs multiple replicas, each scraping
+// the same transient gauges at staggered intervals, so a cluster appears as
+// several series with slightly different maxima. The larger value is closer to
+// the true completion duration before the gauge cleared, so it wins. The
+// surviving observation keeps the first-seen position to preserve deterministic
+// ordering.
+func dedupeObservations(observations []Observation) []Observation {
+	if len(observations) == 0 {
+		return observations
+	}
+
+	out := make([]Observation, 0, len(observations))
+	slot := make(map[observationKey]int, len(observations))
+	for _, obs := range observations {
+		key := observationKey{
+			metricName:       obs.MetricName,
+			clusterNamespace: obs.ClusterNamespace,
+			clusterName:      obs.ClusterName,
+			condition:        obs.Condition,
+		}
+		if i, seen := slot[key]; seen {
+			if obs.ValueSeconds > out[i].ValueSeconds {
+				out[i] = obs
+			}
+			continue
+		}
+		slot[key] = len(out)
+		out = append(out, obs)
+	}
+	return out
 }
 
 // queryRangeResponse is the envelope returned by /api/v1/query_range.
@@ -134,7 +177,7 @@ func observationFromSeries(series matrixSeries) (Observation, bool) {
 
 	obs := Observation{
 		MetricName:       metricName,
-		ClusterNamespace: series.Metric["namespace"],
+		ClusterNamespace: clusterNamespace(series.Metric),
 		ClusterName:      series.Metric["name"],
 		Condition:        spec.condition,
 		ResourceKind:     spec.resourceKind,
@@ -145,6 +188,18 @@ func observationFromSeries(series matrixSeries) (Observation, bool) {
 		obs.Variant = parser.NormalizeVariant(obs.ClusterName)
 	}
 	return obs, true
+}
+
+// clusterNamespace resolves the HostedCluster's namespace. OpenShift
+// Prometheus scrapes with honor_labels: false, so the operator pod's own
+// namespace lands in "namespace" while the HostedCluster namespace is
+// relabeled into "exported_namespace". Prefer the exported value and fall back
+// to the plain label for honor_labels: true sources and older fixtures.
+func clusterNamespace(metric map[string]string) string {
+	if ns := metric["exported_namespace"]; ns != "" {
+		return ns
+	}
+	return metric["namespace"]
 }
 
 // maxSample returns the largest finite value in samples and the timestamp of

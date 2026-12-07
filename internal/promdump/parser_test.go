@@ -3,6 +3,7 @@ package promdump
 import (
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -324,6 +325,128 @@ func TestParse(t *testing.T) {
 				t.Fatalf("Parse() unexpected error: %v", err)
 			}
 			assertObservations(t, got, tc.want)
+		})
+	}
+}
+
+func TestParsePrefersExportedNamespace(t *testing.T) {
+	raw := []byte(`{
+		"status": "success",
+		"data": {
+			"resultType": "matrix",
+			"result": [
+				{
+					"metric": {
+						"__name__": "hypershift_cluster_waiting_initial_availability_duration_seconds",
+						"exported_namespace": "clusters",
+						"namespace": "hypershift",
+						"name": "public-a9258745dd"
+					},
+					"values": [[1700000000, "90"]]
+				}
+			]
+		}
+	}`)
+
+	got, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse() unexpected error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Parse() returned %d observations, want 1", len(got))
+	}
+	if got[0].ClusterNamespace != "clusters" {
+		t.Errorf("ClusterNamespace = %q, want clusters (exported_namespace overrides namespace)", got[0].ClusterNamespace)
+	}
+}
+
+func TestParseFallsBackToNamespaceLabel(t *testing.T) {
+	raw := []byte(`{
+		"status": "success",
+		"data": {
+			"resultType": "matrix",
+			"result": [
+				{
+					"metric": {
+						"__name__": "hypershift_cluster_waiting_initial_availability_duration_seconds",
+						"namespace": "clusters",
+						"name": "public-a9258745dd"
+					},
+					"values": [[1700000000, "90"]]
+				}
+			]
+		}
+	}`)
+
+	got, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse() unexpected error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Parse() returned %d observations, want 1", len(got))
+	}
+	if got[0].ClusterNamespace != "clusters" {
+		t.Errorf("ClusterNamespace = %q, want clusters (namespace fallback)", got[0].ClusterNamespace)
+	}
+}
+
+func TestParseDeduplicatesReplicas(t *testing.T) {
+	const (
+		lowValue  = "200"
+		highValue = "300"
+		lowAt     = 1700000060
+		highAt    = 1700000120
+	)
+
+	series := func(value string, at int) string {
+		return fmt.Sprintf(`{
+			"metric": {
+				"__name__": "hypershift_cluster_waiting_initial_availability_duration_seconds",
+				"exported_namespace": "clusters",
+				"namespace": "hypershift",
+				"name": "public-a9258745dd",
+				"pod": "hypershift-operator-%d"
+			},
+			"values": [[%d, %q]]
+		}`, at, at, value)
+	}
+
+	tests := []struct {
+		name  string
+		first string
+		last  string
+	}{
+		{name: "higher value first", first: series(highValue, highAt), last: series(lowValue, lowAt)},
+		{name: "higher value second", first: series(lowValue, lowAt), last: series(highValue, highAt)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{
+				"status": "success",
+				"data": {
+					"resultType": "matrix",
+					"result": [` + tc.first + `,` + tc.last + `]
+				}
+			}`)
+
+			got, err := Parse(raw)
+			if err != nil {
+				t.Fatalf("Parse() unexpected error: %v", err)
+			}
+			want := []Observation{
+				{
+					MetricName:       waitingInitialAvailabilityMetric,
+					ClusterNamespace: "clusters",
+					ClusterName:      "public-a9258745dd",
+					Variant:          "public",
+					Condition:        "Available",
+					ResourceKind:     "HostedCluster",
+					ValueSeconds:     300,
+					ObservedAt:       time.Unix(highAt, 0).UTC(),
+				},
+			}
+			assertObservations(t, got, want)
 		})
 	}
 }

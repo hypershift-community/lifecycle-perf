@@ -448,7 +448,7 @@ func (s *Scraper) scrapeBuild(ctx context.Context, job config.JobConfig, b gcs.B
 	res.podTimings = s.savePodTimings(ctx, job.Platform, b.ID, podSets)
 	res.teardowns = s.saveTeardownTimings(ctx, job, b.ID, prefix)
 
-	s.savePromObservations(ctx, b.ID, promMetricsObjectPath(prefix, job.Target))
+	s.savePromObservations(ctx, b.ID, promMetricsObjectPaths(prefix, job.Target))
 
 	return res, nil
 }
@@ -582,22 +582,38 @@ func (s *Scraper) saveTeardownTimings(ctx context.Context, job config.JobConfig,
 	return len(timings)
 }
 
-// promMetricsObjectPath returns the GCS object holding the hypershift-dump-extra
-// Prometheus query_range export (CNTRLPLANE-5186).
-func promMetricsObjectPath(prefix, target string) string {
-	return fmt.Sprintf("%s/artifacts/%s/hypershift-dump-extra/artifacts/metrics/hypershift-metrics.json.gz", prefix, target)
+// promMetricsObjectPaths returns the candidate GCS objects holding the
+// hypershift-dump-extra Prometheus query_range export (CNTRLPLANE-5186), in
+// probe order. Prow's GCS uploader strips the ".gz" suffix but still serves the
+// object gzip-encoded, so the unsuffixed name is tried first and the literal
+// ".gz" name is a fallback for builds uploaded without that rewrite.
+func promMetricsObjectPaths(prefix, target string) []string {
+	base := fmt.Sprintf("%s/artifacts/%s/hypershift-dump-extra/artifacts/metrics/hypershift-metrics.json", prefix, target)
+	return []string{base, base + ".gz"}
 }
 
 // savePromObservations opportunistically imports the hypershift-dump-extra
-// metrics export. The artifact is absent from normal builds until
-// CNTRLPLANE-5186 lands, and any failure here must not fail the build scrape.
-func (s *Scraper) savePromObservations(ctx context.Context, buildID, objectPath string) {
-	raw, err := s.source.FetchObject(ctx, objectPath)
-	if errors.Is(err, gcs.ErrNotFound) {
+// metrics export. Builds predating CNTRLPLANE-5186 carry no metrics artifact at
+// all, so a not-found result for every candidate is the expected steady state
+// and is handled quietly. Any other failure must not fail the build scrape.
+func (s *Scraper) savePromObservations(ctx context.Context, buildID string, objectPaths []string) {
+	var (
+		raw        []byte
+		objectPath string
+	)
+	for _, candidate := range objectPaths {
+		data, err := s.source.FetchObject(ctx, candidate)
+		if err == nil {
+			raw, objectPath = data, candidate
+			break
+		}
+		if errors.Is(err, gcs.ErrNotFound) {
+			continue
+		}
+		s.logger.Warn("fetch prometheus metrics dump failed", "build_id", buildID, "obj", candidate, "err", err)
 		return
 	}
-	if err != nil {
-		s.logger.Warn("fetch prometheus metrics dump failed", "build_id", buildID, "obj", objectPath, "err", err)
+	if objectPath == "" {
 		return
 	}
 
