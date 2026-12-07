@@ -134,6 +134,22 @@ func (f *fakeStore) GetTeardownStats(_ context.Context, filter store.TrendFilter
 	return f.teardownStats, f.teardownPoints, f.teardownErr
 }
 
+// fakePromStore layers the PromMetricsReader surface on top of fakeStore so the
+// prommetrics handler can be exercised without making every ReadStore fake a
+// metrics reader (the fallback path relies on that separation).
+type fakePromStore struct {
+	*fakeStore
+
+	promSummary *store.PromMetricsSummary
+	promErr     error
+	promFilter  store.TrendFilter
+}
+
+func (f *fakePromStore) GetPromMetricsSummary(_ context.Context, filter store.TrendFilter) (*store.PromMetricsSummary, error) {
+	f.promFilter = filter
+	return f.promSummary, f.promErr
+}
+
 func newTestServer(t *testing.T, st ReadStore) *Server {
 	t.Helper()
 	return New(st, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -716,7 +732,10 @@ func TestIndexHTMLGlossaryWiring(t *testing.T) {
 	}
 	body := rec.Body.String()
 
-	for _, want := range []string{`id="glossaryBtn"`, `id="glossaryModal"`, `id="infoPopover"`, "DEFAULT_PAGE_SIZE = 10"} {
+	for _, want := range []string{
+		`id="glossaryBtn"`, `id="glossaryModal"`, `id="infoPopover"`, "DEFAULT_PAGE_SIZE = 10",
+		`id="promMetricsPanel"`, "/api/v1/prommetrics",
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("index page is missing %q", want)
 		}
@@ -1590,6 +1609,97 @@ func TestVariantsEmptyEncodesArray(t *testing.T) {
 	}
 	if body := rec.Body.String(); !strings.Contains(body, `"variants":[]`) {
 		t.Errorf("body = %s, want \"variants\":[]", body)
+	}
+}
+
+func TestPromMetrics(t *testing.T) {
+	p50, p95 := 120.0, 300.0
+	fake := &fakePromStore{
+		fakeStore: &fakeStore{},
+		promSummary: &store.PromMetricsSummary{
+			BuildsWithDump: 2,
+			Gauges: []store.PromGaugeStat{{
+				Platform:     "aws",
+				MetricName:   "hypershift_hostedcluster_lifecycle_duration_seconds",
+				Condition:    "Available",
+				ResourceKind: "HostedCluster",
+				Samples:      4,
+				Builds:       2,
+				P50Sec:       &p50,
+				P95Sec:       &p95,
+			}},
+			Histograms: []store.PromHistogramStat{{
+				Platform:      "azure",
+				MetricName:    "hypershift_hostedcluster_condition_transition_duration_seconds",
+				ResourceKind:  "HostedCluster",
+				Condition:     "Available",
+				Builds:        2,
+				SampleCount:   4,
+				MaxBucketLE:   2400,
+				OverflowCount: 1,
+			}},
+		},
+	}
+	h := newTestServer(t, fake)
+
+	rec := doRequest(t, h, http.MethodGet,
+		"/api/v1/prommetrics?days=14&platform=aws&variant=public&only_success=false")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	want := store.TrendFilter{
+		Platform:       "aws",
+		Variant:        "public",
+		Days:           14,
+		ExcludeFlapped: true,
+		OnlySuccess:    false,
+	}
+	if fake.promFilter != want {
+		t.Errorf("filter = %+v, want %+v", fake.promFilter, want)
+	}
+
+	got := decodeJSON[store.PromMetricsSummary](t, rec.Body.Bytes())
+	if got.BuildsWithDump != 2 {
+		t.Errorf("builds_with_dump = %d, want 2", got.BuildsWithDump)
+	}
+	if len(got.Gauges) != 1 || got.Gauges[0].Condition != "Available" || got.Gauges[0].Samples != 4 {
+		t.Errorf("gauges = %+v, want one Available gauge with 4 samples", got.Gauges)
+	}
+	if len(got.Histograms) != 1 || got.Histograms[0].MaxBucketLE != 2400 || got.Histograms[0].OverflowCount != 1 {
+		t.Errorf("histograms = %+v, want one histogram with a 2400s ceiling and overflow", got.Histograms)
+	}
+}
+
+func TestPromMetricsFallbackWithoutReader(t *testing.T) {
+	h := newTestServer(t, &fakeStore{})
+
+	rec := doRequest(t, h, http.MethodGet, "/api/v1/prommetrics?days=14")
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	got := decodeJSON[store.PromMetricsSummary](t, rec.Body.Bytes())
+	if got.BuildsWithDump != 0 || len(got.Gauges) != 0 || len(got.Histograms) != 0 {
+		t.Errorf("summary = %+v, want an empty summary", got)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"gauges":[]`) || !strings.Contains(body, `"histograms":[]`) {
+		t.Errorf("body = %s, want empty gauges and histograms arrays", body)
+	}
+}
+
+func TestPromMetricsStoreError(t *testing.T) {
+	fake := &fakePromStore{fakeStore: &fakeStore{}, promErr: errors.New("boom")}
+	h := newTestServer(t, fake)
+
+	rec := doRequest(t, h, http.MethodGet, "/api/v1/prommetrics")
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "internal server error") {
+		t.Errorf("body = %s, want the generic internal error message", body)
 	}
 }
 

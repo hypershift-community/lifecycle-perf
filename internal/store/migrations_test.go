@@ -12,6 +12,7 @@ func TestMigrationsAreOrderedAndIdempotent(t *testing.T) {
 		"003_pod_and_teardown.sql",
 		"004_sre_observability.sql",
 		"005_scraper_heartbeat.sql",
+		"006_prom_histograms.sql",
 	}
 	if len(migrations) != len(wantNames) {
 		t.Fatalf("got %d migrations, want %d", len(migrations), len(wantNames))
@@ -93,6 +94,23 @@ func TestScraperHeartbeatMigrationDefinesSingleRowTable(t *testing.T) {
 	} {
 		if !strings.Contains(migration005ScraperHeartbeatSQL, want) {
 			t.Errorf("005_scraper_heartbeat.sql missing %q", want)
+		}
+	}
+}
+
+func TestPromHistogramsMigrationDefinesTableAndIndex(t *testing.T) {
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS prom_histograms",
+		"sample_count  BIGINT NOT NULL",
+		"sample_sum    DOUBLE PRECISION NOT NULL",
+		"buckets       JSONB NOT NULL DEFAULT '[]'::jsonb",
+		"observed_at   TIMESTAMPTZ NOT NULL",
+		`UNIQUE (build_id, metric_name, "condition")`,
+		"idx_prom_histograms_lookup",
+		`ON prom_histograms (metric_name, "condition", observed_at DESC)`,
+	} {
+		if !strings.Contains(migration006PromHistogramsSQL, want) {
+			t.Errorf("006_prom_histograms.sql missing %q", want)
 		}
 	}
 }

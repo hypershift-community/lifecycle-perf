@@ -107,6 +107,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/slowmode", s.handleSlowMode)
 	s.mux.HandleFunc("GET /api/v1/phases", s.handlePhases)
 	s.mux.HandleFunc("GET /api/v1/variants", s.handleVariants)
+	s.mux.HandleFunc("GET /api/v1/prommetrics", s.handlePromMetrics)
 	if s.metrics != nil {
 		s.mux.Handle("GET /metrics", s.metrics.Handler())
 	}
@@ -477,6 +478,32 @@ func (s *Server) handleVariants(w http.ResponseWriter, r *http.Request) {
 		"filter":   f,
 		"variants": nonNil(items),
 	})
+}
+
+// handlePromMetrics serves the hypershift-operator Prometheus summary captured
+// by hypershift-dump-extra. Stores that do not implement PromMetricsReader get
+// an empty summary rather than a 501 so the dashboard panel stays harmless.
+func (s *Server) handlePromMetrics(w http.ResponseWriter, r *http.Request) {
+	f := parseTrendFilter(r)
+	reader, ok := s.store.(store.PromMetricsReader)
+	if !ok {
+		writeJSON(w, http.StatusOK, &store.PromMetricsSummary{
+			Gauges:     []store.PromGaugeStat{},
+			Histograms: []store.PromHistogramStat{},
+		})
+		return
+	}
+	summary, err := reader.GetPromMetricsSummary(r.Context(), f)
+	if err != nil {
+		s.writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if summary == nil {
+		summary = &store.PromMetricsSummary{}
+	}
+	summary.Gauges = nonNil(summary.Gauges)
+	summary.Histograms = nonNil(summary.Histograms)
+	writeJSON(w, http.StatusOK, summary)
 }
 
 // requireSRE reports whether the observability endpoints can be served. A store

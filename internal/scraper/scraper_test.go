@@ -223,6 +223,7 @@ type fakeRunStore struct {
 	runs         map[string]store.RunRecord
 	clusters     map[string][]parser.ClusterTiming
 	promObs      map[string][]promdump.Observation
+	promHist     map[string][]promdump.Histogram
 	podTimings   []savedPodTimings
 	teardowns    map[string][]parser.TeardownTiming
 	hasBuildIDs  []string
@@ -255,6 +256,7 @@ func newFakeRunStore() *fakeRunStore {
 		runs:      make(map[string]store.RunRecord),
 		clusters:  make(map[string][]parser.ClusterTiming),
 		promObs:   make(map[string][]promdump.Observation),
+		promHist:  make(map[string][]promdump.Histogram),
 		teardowns: make(map[string][]parser.TeardownTiming),
 	}
 }
@@ -290,6 +292,14 @@ func (f *fakeRunStore) SavePromObservations(_ context.Context, buildID string, o
 		return f.promSaveErr
 	}
 	f.promObs[buildID] = append([]promdump.Observation(nil), obs...)
+	return nil
+}
+
+func (f *fakeRunStore) SavePromHistograms(_ context.Context, buildID string, hists []promdump.Histogram) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.promHist[buildID] = append([]promdump.Histogram(nil), hists...)
 	return nil
 }
 
@@ -390,6 +400,17 @@ func (f *fakeRunStore) promObservationsSnapshot() map[string][]promdump.Observat
 		obs[k] = append([]promdump.Observation(nil), v...)
 	}
 	return obs
+}
+
+func (f *fakeRunStore) promHistogramsSnapshot() map[string][]promdump.Histogram {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	hists := make(map[string][]promdump.Histogram, len(f.promHist))
+	for k, v := range f.promHist {
+		hists[k] = append([]promdump.Histogram(nil), v...)
+	}
+	return hists
 }
 
 type variantFixture struct {
@@ -844,6 +865,44 @@ func queryRangePayload() []byte {
 						"name": "public-a9258745dd"
 					},
 					"values": [[1700000000, "42"]]
+				},
+				{
+					"metric": {
+						"__name__": "hypershift_hosted_cluster_transition_seconds_bucket",
+						"exported_namespace": "clusters",
+						"condition": "Available",
+						"le": "600",
+						"pod": "hypershift-operator-0"
+					},
+					"values": [[1700000000, "2"]]
+				},
+				{
+					"metric": {
+						"__name__": "hypershift_hosted_cluster_transition_seconds_bucket",
+						"exported_namespace": "clusters",
+						"condition": "Available",
+						"le": "+Inf",
+						"pod": "hypershift-operator-0"
+					},
+					"values": [[1700000000, "2"]]
+				},
+				{
+					"metric": {
+						"__name__": "hypershift_hosted_cluster_transition_seconds_count",
+						"exported_namespace": "clusters",
+						"condition": "Available",
+						"pod": "hypershift-operator-0"
+					},
+					"values": [[1700000000, "2"]]
+				},
+				{
+					"metric": {
+						"__name__": "hypershift_hosted_cluster_transition_seconds_sum",
+						"exported_namespace": "clusters",
+						"condition": "Available",
+						"pod": "hypershift-operator-0"
+					},
+					"values": [[1700000000, "300"]]
 				}
 			]
 		}
@@ -889,6 +948,9 @@ func TestScrapeJobWithoutPrometheusMetricsDump(t *testing.T) {
 	if obs := st.promObservationsSnapshot()[buildID]; len(obs) != 0 {
 		t.Errorf("saved %d prom observations for a missing metrics dump, want 0", len(obs))
 	}
+	if hists := st.promHistogramsSnapshot()[buildID]; len(hists) != 0 {
+		t.Errorf("saved %d prom histograms for a missing metrics dump, want 0", len(hists))
+	}
 
 	candidates := promMetricsObjectPaths(gcsPrefixFor(buildID), testJob.Target)
 	probed := make(map[string]bool)
@@ -932,6 +994,7 @@ func TestScrapeJobImportsPrometheusMetricsDump(t *testing.T) {
 			}
 
 			assertPromObservations(t, st.promObservationsSnapshot()[buildID])
+			assertPromHistograms(t, st.promHistogramsSnapshot()[buildID])
 		})
 	}
 }
@@ -963,6 +1026,9 @@ func TestScrapeJobImportsPrometheusMetricsDumpFallback(t *testing.T) {
 		t.Fatalf("saved %d prom observations, want 2", len(obs))
 	}
 	assertPromObservations(t, obs)
+	if hists := st.promHistogramsSnapshot()[buildID]; len(hists) != 1 {
+		t.Fatalf("saved %d prom histograms, want 1", len(hists))
+	}
 }
 
 func TestScrapeJobPrometheusMetricsDumpNonNotFoundError(t *testing.T) {
@@ -993,10 +1059,36 @@ func TestScrapeJobPrometheusMetricsDumpNonNotFoundError(t *testing.T) {
 	if obs := st.promObservationsSnapshot()[buildID]; len(obs) != 0 {
 		t.Errorf("saved %d prom observations, want 0 (no fallback on non-not-found error)", len(obs))
 	}
+	if hists := st.promHistogramsSnapshot()[buildID]; len(hists) != 0 {
+		t.Errorf("saved %d prom histograms, want 0 (no fallback on non-not-found error)", len(hists))
+	}
 	for _, obj := range src.fetchCallsSnapshot() {
 		if obj == candidates[1] {
 			t.Errorf("scraper fell through to fallback %q after a non-not-found error", obj)
 		}
+	}
+}
+
+// assertPromHistograms checks the single HostedCluster transition histogram
+// produced by queryRangePayload.
+func assertPromHistograms(t *testing.T, hists []promdump.Histogram) {
+	t.Helper()
+
+	if len(hists) != 1 {
+		t.Fatalf("saved %d prom histograms, want 1", len(hists))
+	}
+	h := hists[0]
+	if h.MetricName != "hypershift_hosted_cluster_transition_seconds" {
+		t.Errorf("histogram MetricName = %q, want hosted_cluster_transition", h.MetricName)
+	}
+	if h.ResourceKind != "HostedCluster" || h.Condition != "Available" {
+		t.Errorf("histogram kind/condition = %q/%q, want HostedCluster/Available", h.ResourceKind, h.Condition)
+	}
+	if h.SampleCount != 2 || h.SampleSum != 300 {
+		t.Errorf("histogram count/sum = %d/%v, want 2/300", h.SampleCount, h.SampleSum)
+	}
+	if len(h.Buckets) != 1 || h.Buckets[0].LE != 600 || h.Buckets[0].Count != 2 {
+		t.Errorf("histogram buckets = %+v, want one le=600 count=2 bucket", h.Buckets)
 	}
 }
 

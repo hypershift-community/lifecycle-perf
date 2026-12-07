@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +33,9 @@ var migration004SREObservabilitySQL string
 //go:embed migrations/005_scraper_heartbeat.sql
 var migration005ScraperHeartbeatSQL string
 
+//go:embed migrations/006_prom_histograms.sql
+var migration006PromHistogramsSQL string
+
 type migration struct {
 	name string
 	sql  string
@@ -43,6 +48,7 @@ var migrations = []migration{
 	{name: "003_pod_and_teardown.sql", sql: migration003PodAndTeardownSQL},
 	{name: "004_sre_observability.sql", sql: migration004SREObservabilitySQL},
 	{name: "005_scraper_heartbeat.sql", sql: migration005ScraperHeartbeatSQL},
+	{name: "006_prom_histograms.sql", sql: migration006PromHistogramsSQL},
 }
 
 type PostgresStore struct {
@@ -53,6 +59,8 @@ var (
 	_ ScrapeLocker            = (*PostgresStore)(nil)
 	_ SREStore                = (*PostgresStore)(nil)
 	_ ScrapeHeartbeatRecorder = (*PostgresStore)(nil)
+	_ PromHistogramWriter     = (*PostgresStore)(nil)
+	_ PromMetricsReader       = (*PostgresStore)(nil)
 )
 
 func NewPostgres(ctx context.Context, databaseURL string) (*PostgresStore, error) {
@@ -1911,4 +1919,247 @@ func poolMetrics(st *pgxpool.Stat) PoolMetrics {
 		MaxIdleDestroyCount:     st.MaxIdleDestroyCount(),
 		MaxLifetimeDestroyCount: st.MaxLifetimeDestroyCount(),
 	}
+}
+
+// buildPromMetricsRunFilter builds the prow_runs predicate set shared by the
+// prommetrics summary queries. Unlike the dashboard trend filters it defaults
+// the window to 14 days.
+func buildPromMetricsRunFilter(filter TrendFilter) *sqlFilter {
+	days := filter.Days
+	if days <= 0 {
+		days = 14
+	}
+	f := &sqlFilter{}
+	f.and("r.started_at >= NOW() - make_interval(days => ?)", days)
+	if filter.Platform != "" && filter.Platform != "all" {
+		f.and("r.platform = ?", filter.Platform)
+	}
+	if filter.JobName != "" && filter.JobName != "all" {
+		f.and("r.job_name = ?", filter.JobName)
+	}
+	if filter.OnlySuccess {
+		f.and("r.result = 'SUCCESS'")
+	}
+	return f
+}
+
+// SavePromHistograms upserts one build's transition histogram snapshots.
+func (s *PostgresStore) SavePromHistograms(ctx context.Context, buildID string, hists []promdump.Histogram) error {
+	if len(hists) == 0 {
+		return nil
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin prom histograms tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, h := range hists {
+		buckets := h.Buckets
+		if buckets == nil {
+			buckets = []promdump.HistogramBucket{}
+		}
+		payload, err := json.Marshal(buckets)
+		if err != nil {
+			return fmt.Errorf("marshal histogram buckets %s/%s: %w", buildID, h.MetricName, err)
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO prom_histograms (
+				build_id, metric_name, resource_kind, "condition",
+				sample_count, sample_sum, buckets, observed_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (build_id, metric_name, "condition") DO UPDATE SET
+				resource_kind = EXCLUDED.resource_kind,
+				sample_count = EXCLUDED.sample_count,
+				sample_sum = EXCLUDED.sample_sum,
+				buckets = EXCLUDED.buckets,
+				observed_at = EXCLUDED.observed_at
+		`,
+			buildID, h.MetricName, h.ResourceKind, h.Condition,
+			int64(h.SampleCount), h.SampleSum, payload, h.ObservedAt,
+		)
+		if err != nil {
+			return fmt.Errorf("upsert prom histogram %s/%s: %w", buildID, h.MetricName, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit prom histograms tx: %w", err)
+	}
+	return nil
+}
+
+// GetPromMetricsSummary aggregates the transient gauges and transition
+// histograms across the runs matching filter.
+func (s *PostgresStore) GetPromMetricsSummary(ctx context.Context, filter TrendFilter) (*PromMetricsSummary, error) {
+	base := buildPromMetricsRunFilter(filter)
+
+	summary := &PromMetricsSummary{
+		Gauges:     []PromGaugeStat{},
+		Histograms: []PromHistogramStat{},
+	}
+
+	countQuery := fmt.Sprintf(`
+		SELECT COUNT(DISTINCT u.build_id)
+		FROM (
+			SELECT build_id FROM prom_observations
+			UNION
+			SELECT build_id FROM prom_histograms
+		) u
+		JOIN prow_runs r ON r.build_id = u.build_id
+		%s
+	`, base.where())
+	if err := s.pool.QueryRow(ctx, countQuery, base.args...).Scan(&summary.BuildsWithDump); err != nil {
+		return nil, fmt.Errorf("count builds with prom dump: %w", err)
+	}
+
+	gaugeFilter := base.clone()
+	if filter.Variant != "" && filter.Variant != "all" {
+		gaugeFilter.and("po.variant = ?", filter.Variant)
+	}
+	gaugeQuery := fmt.Sprintf(`
+		SELECT
+			r.platform,
+			po.metric_name,
+			po."condition",
+			po.resource_kind,
+			COUNT(*) AS samples,
+			COUNT(DISTINCT po.build_id) AS builds,
+			percentile_cont(0.50) WITHIN GROUP (ORDER BY po.value_seconds) AS p50_sec,
+			percentile_cont(0.95) WITHIN GROUP (ORDER BY po.value_seconds) AS p95_sec,
+			MIN(po.value_seconds) AS min_sec,
+			MAX(po.value_seconds) AS max_sec
+		FROM prom_observations po
+		JOIN prow_runs r ON r.build_id = po.build_id
+		%s
+		GROUP BY r.platform, po.metric_name, po."condition", po.resource_kind
+		ORDER BY r.platform, po.metric_name, po."condition"
+	`, gaugeFilter.where())
+
+	rows, err := s.pool.Query(ctx, gaugeQuery, gaugeFilter.args...)
+	if err != nil {
+		return nil, fmt.Errorf("query prom gauge stats: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			item                     PromGaugeStat
+			p50, p95, minSec, maxSec float64
+		)
+		if err := rows.Scan(
+			&item.Platform, &item.MetricName, &item.Condition, &item.ResourceKind,
+			&item.Samples, &item.Builds, &p50, &p95, &minSec, &maxSec,
+		); err != nil {
+			return nil, err
+		}
+		item.P50Sec, item.P95Sec = &p50, &p95
+		item.MinSec, item.MaxSec = &minSec, &maxSec
+		summary.Gauges = append(summary.Gauges, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	histQuery := fmt.Sprintf(`
+		SELECT
+			r.platform,
+			ph.metric_name,
+			ph.resource_kind,
+			ph."condition",
+			ph.sample_count,
+			ph.sample_sum,
+			ph.buckets
+		FROM prom_histograms ph
+		JOIN prow_runs r ON r.build_id = ph.build_id
+		%s
+		ORDER BY r.platform, ph.metric_name, ph.resource_kind, ph."condition"
+	`, base.where())
+
+	hRows, err := s.pool.Query(ctx, histQuery, base.args...)
+	if err != nil {
+		return nil, fmt.Errorf("query prom histogram stats: %w", err)
+	}
+	defer hRows.Close()
+
+	type histGroupKey struct {
+		platform     string
+		metricName   string
+		resourceKind string
+		condition    string
+	}
+	grouped := make(map[histGroupKey][]promdump.Histogram)
+	for hRows.Next() {
+		var (
+			key        histGroupKey
+			sampleCnt  int64
+			sampleSum  float64
+			bucketJSON []byte
+		)
+		if err := hRows.Scan(&key.platform, &key.metricName, &key.resourceKind, &key.condition, &sampleCnt, &sampleSum, &bucketJSON); err != nil {
+			return nil, err
+		}
+		buckets := []promdump.HistogramBucket{}
+		if len(bucketJSON) > 0 {
+			if err := json.Unmarshal(bucketJSON, &buckets); err != nil {
+				return nil, fmt.Errorf("decode prom histogram buckets: %w", err)
+			}
+		}
+		grouped[key] = append(grouped[key], promdump.Histogram{
+			MetricName:   key.metricName,
+			ResourceKind: key.resourceKind,
+			Condition:    key.condition,
+			SampleCount:  uint64(sampleCnt),
+			SampleSum:    sampleSum,
+			Buckets:      buckets,
+		})
+	}
+	if err := hRows.Err(); err != nil {
+		return nil, err
+	}
+
+	for key, hists := range grouped {
+		buckets, totalCount, totalSum := promdump.MergeHistograms(hists)
+		stat := PromHistogramStat{
+			Platform:     key.platform,
+			MetricName:   key.metricName,
+			ResourceKind: key.resourceKind,
+			Condition:    key.condition,
+			Builds:       len(hists),
+			SampleCount:  totalCount,
+		}
+		if totalCount > 0 {
+			mean := totalSum / float64(totalCount)
+			stat.MeanSec = &mean
+		}
+		if p50, ok := promdump.HistogramQuantile(0.50, buckets, totalCount); ok {
+			stat.P50Sec = &p50
+		}
+		if p95, ok := promdump.HistogramQuantile(0.95, buckets, totalCount); ok {
+			stat.P95Sec = &p95
+		}
+		if len(buckets) > 0 {
+			last := buckets[len(buckets)-1]
+			stat.MaxBucketLE = last.LE
+			if last.Count < totalCount {
+				stat.OverflowCount = totalCount - last.Count
+			}
+		} else {
+			stat.OverflowCount = totalCount
+		}
+		summary.Histograms = append(summary.Histograms, stat)
+	}
+
+	sort.Slice(summary.Histograms, func(i, j int) bool {
+		a, b := summary.Histograms[i], summary.Histograms[j]
+		if a.Platform != b.Platform {
+			return a.Platform < b.Platform
+		}
+		if a.ResourceKind != b.ResourceKind {
+			return a.ResourceKind < b.ResourceKind
+		}
+		return a.Condition < b.Condition
+	})
+
+	return summary, nil
 }

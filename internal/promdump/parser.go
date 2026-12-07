@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sort"
 	"strconv"
 	"time"
 
@@ -28,6 +29,13 @@ type Observation struct {
 	ResourceKind     string
 	ValueSeconds     float64
 	ObservedAt       time.Time
+}
+
+// Dump is one parsed hypershift-metrics.json export: the transient gauges plus
+// the transition histograms it carries.
+type Dump struct {
+	Observations []Observation
+	Histograms   []Histogram
 }
 
 // Tracked transient per-cluster duration gauges.
@@ -57,28 +65,42 @@ var transientGauges = map[string]gaugeSpec{
 // Observation per tracked series, using the maximum value across all finite
 // samples. Raw JSON and gzip-compressed JSON are both accepted; gzip is
 // detected via its 0x1f 0x8b magic bytes. Series without a finite sample are
-// skipped.
+// skipped. It is a thin wrapper over ParseDump that discards histograms.
 func Parse(raw []byte) ([]Observation, error) {
-	decoded, err := maybeGunzip(raw)
+	dump, err := ParseDump(raw)
 	if err != nil {
 		return nil, err
+	}
+	return dump.Observations, nil
+}
+
+// ParseDump decodes a Prometheus /api/v1/query_range response once and returns
+// both the tracked transient gauges and the lifecycle transition histograms it
+// carries. Raw JSON and gzip-compressed JSON are both accepted.
+func ParseDump(raw []byte) (Dump, error) {
+	decoded, err := maybeGunzip(raw)
+	if err != nil {
+		return Dump{}, err
 	}
 
 	var resp queryRangeResponse
 	if err := json.Unmarshal(decoded, &resp); err != nil {
-		return nil, fmt.Errorf("promdump: decode query_range response: %w", err)
+		return Dump{}, fmt.Errorf("promdump: decode query_range response: %w", err)
 	}
 	if resp.Status == "error" {
-		return nil, fmt.Errorf("promdump: prometheus returned an error: %s", resp.Error)
+		return Dump{}, fmt.Errorf("promdump: prometheus returned an error: %s", resp.Error)
 	}
 
-	var observations []Observation
+	observations := make([]Observation, 0, len(resp.Data.Result))
 	for _, series := range resp.Data.Result {
 		if obs, ok := observationFromSeries(series); ok {
 			observations = append(observations, obs)
 		}
 	}
-	return dedupeObservations(observations), nil
+	return Dump{
+		Observations: dedupeObservations(observations),
+		Histograms:   histogramsFromResult(resp.Data.Result),
+	}, nil
 }
 
 // observationKey identifies the prom_observations UNIQUE constraint columns
@@ -253,4 +275,258 @@ func maybeGunzip(raw []byte) ([]byte, error) {
 		return nil, fmt.Errorf("promdump: decompress gzip stream: %w", err)
 	}
 	return decoded, nil
+}
+
+// Tracked lifecycle transition histogram families (CNTRLPLANE-5188).
+const (
+	hostedClusterTransitionMetric = "hypershift_hosted_cluster_transition_seconds"
+	nodepoolTransitionMetric      = "hypershift_nodepools_transition_seconds"
+
+	nodepoolKind = "NodePool"
+)
+
+var transitionHistograms = map[string]string{
+	hostedClusterTransitionMetric: hostedClusterKind,
+	nodepoolTransitionMetric:      nodepoolKind,
+}
+
+// histogramSuffixes are the query_range series suffixes that make up a
+// histogram family. The bare family name drives Prometheus' grouping but holds
+// no usable samples, so it is ignored.
+const (
+	bucketSuffix = "_bucket"
+	countSuffix  = "_count"
+	sumSuffix    = "_sum"
+)
+
+// histPart is one series' winning sample: the maximum finite non-negative value
+// over the range and its timestamp.
+type histPart struct {
+	value float64
+	at    time.Time
+}
+
+// podAccumulator gathers the bucket/count/sum series for one
+// (family, condition, pod) triple. Replicas observe the same clusters
+// independently, so series are never summed across pods.
+type podAccumulator struct {
+	family       string
+	resourceKind string
+	condition    string
+	pod          string
+
+	finite map[float64]histPart
+	inf    *histPart
+	count  *histPart
+	sum    *histPart
+}
+
+// histSnapshot is one pod's assembled histogram plus the pod name used for the
+// deterministic tie-break.
+type histSnapshot struct {
+	pod  string
+	hist Histogram
+}
+
+// histKey groups histogram series by (family, condition, pod).
+type histKey struct {
+	family    string
+	condition string
+	pod       string
+}
+
+// histGroupKey selects the winning pod per (family, condition).
+type histGroupKey struct {
+	family    string
+	condition string
+}
+
+// histogramsFromResult extracts every tracked transition histogram from the
+// query_range result, collapsing duplicate replicas to a single best pod per
+// (family, condition).
+func histogramsFromResult(result []matrixSeries) []Histogram {
+	accumulators := make(map[histKey]*podAccumulator)
+	for _, series := range result {
+		family, resourceKind, suffix, tracked := histogramSeriesKind(series.Metric["__name__"])
+		if !tracked {
+			continue
+		}
+		condition := series.Metric["condition"]
+		if condition == "" {
+			continue
+		}
+		value, at, ok := maxNonNegativeSample(series.Values)
+		if !ok {
+			continue
+		}
+
+		key := histKey{family: family, condition: condition, pod: series.Metric["pod"]}
+		acc := accumulators[key]
+		if acc == nil {
+			acc = &podAccumulator{
+				family:       family,
+				resourceKind: resourceKind,
+				condition:    condition,
+				pod:          key.pod,
+				finite:       make(map[float64]histPart),
+			}
+			accumulators[key] = acc
+		}
+
+		part := histPart{value: value, at: at}
+		switch suffix {
+		case bucketSuffix:
+			le, err := strconv.ParseFloat(series.Metric["le"], 64)
+			if err != nil {
+				continue
+			}
+			if math.IsInf(le, 1) {
+				acc.inf = &part
+				continue
+			}
+			if math.IsNaN(le) {
+				continue
+			}
+			acc.finite[le] = part
+		case countSuffix:
+			acc.count = &part
+		case sumSuffix:
+			acc.sum = &part
+		}
+	}
+
+	// Assemble one snapshot per pod, then keep the best pod per group.
+	winners := make(map[histGroupKey]histSnapshot)
+	for _, acc := range accumulators {
+		snap, ok := acc.snapshot()
+		if !ok {
+			continue
+		}
+		group := histGroupKey{family: acc.family, condition: acc.condition}
+		if current, seen := winners[group]; !seen || betterSnapshot(snap, current) {
+			winners[group] = snap
+		}
+	}
+
+	histograms := make([]Histogram, 0, len(winners))
+	for _, snap := range winners {
+		histograms = append(histograms, snap.hist)
+	}
+	sort.Slice(histograms, func(i, j int) bool {
+		if histograms[i].MetricName != histograms[j].MetricName {
+			return histograms[i].MetricName < histograms[j].MetricName
+		}
+		return histograms[i].Condition < histograms[j].Condition
+	})
+	return histograms
+}
+
+// histogramSeriesKind resolves a series name to its tracked family, resource
+// kind and bucket/count/sum suffix.
+func histogramSeriesKind(name string) (family, resourceKind, suffix string, ok bool) {
+	for familyName, kind := range transitionHistograms {
+		for _, cand := range []string{bucketSuffix, countSuffix, sumSuffix} {
+			if name == familyName+cand {
+				return familyName, kind, cand, true
+			}
+		}
+	}
+	return "", "", "", false
+}
+
+// snapshot assembles the pod's histogram. SampleCount prefers the explicit
+// _count series and falls back to the +Inf bucket; snapshots with no
+// observation are dropped.
+func (a *podAccumulator) snapshot() (histSnapshot, bool) {
+	les := make([]float64, 0, len(a.finite))
+	for le := range a.finite {
+		les = append(les, le)
+	}
+	sort.Float64s(les)
+
+	buckets := make([]HistogramBucket, 0, len(les))
+	for _, le := range les {
+		buckets = append(buckets, HistogramBucket{LE: le, Count: uint64(a.finite[le].value)})
+	}
+
+	var (
+		sampleCount uint64
+		observedAt  time.Time
+	)
+	switch {
+	case a.count != nil:
+		sampleCount = uint64(a.count.value)
+		observedAt = a.count.at
+	case a.inf != nil:
+		sampleCount = uint64(a.inf.value)
+		observedAt = a.inf.at
+	case len(buckets) > 0:
+		last := les[len(les)-1]
+		sampleCount = uint64(a.finite[last].value)
+		observedAt = a.finite[last].at
+	default:
+		return histSnapshot{}, false
+	}
+	if sampleCount == 0 {
+		return histSnapshot{}, false
+	}
+
+	var sampleSum float64
+	if a.sum != nil {
+		sampleSum = a.sum.value
+		if observedAt.IsZero() {
+			observedAt = a.sum.at
+		}
+	}
+
+	return histSnapshot{
+		pod: a.pod,
+		hist: Histogram{
+			MetricName:   a.family,
+			ResourceKind: a.resourceKind,
+			Condition:    a.condition,
+			SampleCount:  sampleCount,
+			SampleSum:    sampleSum,
+			Buckets:      buckets,
+			ObservedAt:   observedAt,
+		},
+	}, true
+}
+
+// betterSnapshot reports whether candidate should win over current: higher
+// SampleCount, then higher SampleSum, then lexicographically smaller pod.
+func betterSnapshot(candidate, current histSnapshot) bool {
+	if candidate.hist.SampleCount != current.hist.SampleCount {
+		return candidate.hist.SampleCount > current.hist.SampleCount
+	}
+	if candidate.hist.SampleSum != current.hist.SampleSum {
+		return candidate.hist.SampleSum > current.hist.SampleSum
+	}
+	return candidate.pod < current.pod
+}
+
+// maxNonNegativeSample returns the largest finite non-negative value in samples
+// and the timestamp of its first occurrence. Empty, non-finite and negative
+// values are ignored.
+func maxNonNegativeSample(samples []sample) (float64, time.Time, bool) {
+	var (
+		maxValue float64
+		maxTime  time.Time
+		found    bool
+	)
+	for _, s := range samples {
+		if s.value == "" {
+			continue
+		}
+		value, err := strconv.ParseFloat(s.value, 64)
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+			continue
+		}
+		if !found || value > maxValue {
+			found = true
+			maxValue = value
+			maxTime = timeFromUnixSeconds(s.timestamp)
+		}
+	}
+	return maxValue, maxTime, found
 }

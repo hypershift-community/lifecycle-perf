@@ -434,3 +434,54 @@ type SREStore interface {
 	GetTrendsWithMeta(ctx context.Context, filter TrendFilter) (*TrendsResult, error)
 	PoolStats() PoolMetrics
 }
+
+// PromGaugeStat summarizes the transient per-cluster gauges in
+// prom_observations for one (platform, metric, condition, resource kind).
+type PromGaugeStat struct {
+	Platform     string   `json:"platform"`
+	MetricName   string   `json:"metric_name"`
+	Condition    string   `json:"condition"`
+	ResourceKind string   `json:"resource_kind"`
+	Samples      int      `json:"samples"`
+	Builds       int      `json:"builds"`
+	P50Sec       *float64 `json:"p50_sec"`
+	P95Sec       *float64 `json:"p95_sec"`
+	MinSec       *float64 `json:"min_sec"`
+	MaxSec       *float64 `json:"max_sec"`
+}
+
+// PromHistogramStat summarizes the transition histograms in prom_histograms for
+// one (platform, metric, resource kind, condition) after merging every build's
+// snapshot in the window.
+type PromHistogramStat struct {
+	Platform      string   `json:"platform"`
+	MetricName    string   `json:"metric_name"`
+	ResourceKind  string   `json:"resource_kind"`
+	Condition     string   `json:"condition"`
+	Builds        int      `json:"builds"`
+	SampleCount   uint64   `json:"sample_count"`
+	MeanSec       *float64 `json:"mean_sec"`
+	P50Sec        *float64 `json:"p50_sec"`
+	P95Sec        *float64 `json:"p95_sec"`
+	MaxBucketLE   float64  `json:"max_bucket_le"`
+	OverflowCount uint64   `json:"overflow_count"`
+}
+
+// PromMetricsSummary is the aggregated payload behind /api/v1/prommetrics,
+// combining the transient gauges and the transition histograms.
+type PromMetricsSummary struct {
+	BuildsWithDump int                 `json:"builds_with_dump"`
+	Gauges         []PromGaugeStat     `json:"gauges"`
+	Histograms     []PromHistogramStat `json:"histograms"`
+}
+
+// PromHistogramWriter persists parsed transition histograms. It is deliberately
+// separate from Store so existing fakes keep compiling.
+type PromHistogramWriter interface {
+	SavePromHistograms(ctx context.Context, buildID string, hists []promdump.Histogram) error
+}
+
+// PromMetricsReader reads the aggregated prom metrics summary.
+type PromMetricsReader interface {
+	GetPromMetricsSummary(ctx context.Context, filter TrendFilter) (*PromMetricsSummary, error)
+}

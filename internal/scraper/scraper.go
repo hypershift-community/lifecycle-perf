@@ -617,13 +617,24 @@ func (s *Scraper) savePromObservations(ctx context.Context, buildID string, obje
 		return
 	}
 
-	obs, err := promdump.Parse(raw)
+	dump, err := promdump.ParseDump(raw)
 	if err != nil {
 		s.logger.Warn("parse prometheus metrics dump failed", "build_id", buildID, "obj", objectPath, "err", err)
 		return
 	}
 
-	if err := s.store.SavePromObservations(ctx, buildID, obs); err != nil {
+	if err := s.store.SavePromObservations(ctx, buildID, dump.Observations); err != nil {
 		s.logger.Warn("save prometheus observations failed", "build_id", buildID, "err", err)
+	}
+
+	if len(dump.Histograms) == 0 {
+		return
+	}
+	writer, ok := s.store.(store.PromHistogramWriter)
+	if !ok {
+		return
+	}
+	if err := writer.SavePromHistograms(ctx, buildID, dump.Histograms); err != nil {
+		s.logger.Warn("save prometheus histograms failed", "build_id", buildID, "err", err)
 	}
 }

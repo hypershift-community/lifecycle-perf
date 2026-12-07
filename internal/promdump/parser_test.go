@@ -497,3 +497,277 @@ func gzipJSON(t *testing.T, raw []byte) []byte {
 	}
 	return buf.Bytes()
 }
+
+// histSeries renders one transition histogram series for the given family and
+// suffix. le and value are strings so "+Inf" and numeric values share a path.
+func histSeries(family, condition, pod, le, value string, at int) string {
+	leLabel := ""
+	if le != "" {
+		leLabel = fmt.Sprintf(`"le": %q,`, le)
+	}
+	return fmt.Sprintf(`{
+		"metric": {
+			"__name__": %q,
+			"condition": %q,
+			"pod": %q,
+			%s
+			"exported_namespace": "clusters"
+		},
+		"values": [[%d, %q]]
+	}`, family, condition, pod, leLabel, at, value)
+}
+
+func queryRangeJSON(series ...string) []byte {
+	return []byte(`{
+		"status": "success",
+		"data": {"resultType": "matrix", "result": [` + strings.Join(series, ",") + `]}
+	}`)
+}
+
+func TestParseDumpExtractsObservationsAndHistograms(t *testing.T) {
+	raw := queryRangeJSON(
+		// A tracked gauge still lands in Observations.
+		`{
+			"metric": {"__name__": "hypershift_cluster_waiting_initial_availability_duration_seconds", "exported_namespace": "clusters", "name": "public-abc"},
+			"values": [[1700000000, "120"]]
+		}`,
+		histSeries(hostedClusterTransitionMetric+"_bucket", "Available", "op-0", "300", "1", 1700000000),
+		histSeries(hostedClusterTransitionMetric+"_bucket", "Available", "op-0", "600", "3", 1700000000),
+		histSeries(hostedClusterTransitionMetric+"_bucket", "Available", "op-0", "+Inf", "4", 1700000000),
+		histSeries(hostedClusterTransitionMetric+"_count", "Available", "op-0", "", "4", 1700000000),
+		histSeries(hostedClusterTransitionMetric+"_sum", "Available", "op-0", "", "900", 1700000000),
+		histSeries(nodepoolTransitionMetric+"_bucket", "Ready", "op-0", "1200", "2", 1700000500),
+		histSeries(nodepoolTransitionMetric+"_bucket", "Ready", "op-0", "+Inf", "2", 1700000500),
+		histSeries(nodepoolTransitionMetric+"_count", "Ready", "op-0", "", "2", 1700000500),
+		histSeries(nodepoolTransitionMetric+"_sum", "Ready", "op-0", "", "400", 1700000500),
+	)
+
+	dump, err := ParseDump(raw)
+	if err != nil {
+		t.Fatalf("ParseDump() error: %v", err)
+	}
+	if len(dump.Observations) != 1 {
+		t.Fatalf("got %d observations, want 1", len(dump.Observations))
+	}
+	if len(dump.Histograms) != 2 {
+		t.Fatalf("got %d histograms, want 2: %+v", len(dump.Histograms), dump.Histograms)
+	}
+
+	hc := dump.Histograms[0]
+	if hc.MetricName != hostedClusterTransitionMetric || hc.ResourceKind != "HostedCluster" || hc.Condition != "Available" {
+		t.Errorf("hc identity = %q/%q/%q", hc.MetricName, hc.ResourceKind, hc.Condition)
+	}
+	if hc.SampleCount != 4 || hc.SampleSum != 900 {
+		t.Errorf("hc count/sum = %d/%v, want 4/900", hc.SampleCount, hc.SampleSum)
+	}
+	wantBuckets := []HistogramBucket{{LE: 300, Count: 1}, {LE: 600, Count: 3}}
+	if len(hc.Buckets) != len(wantBuckets) {
+		t.Fatalf("hc buckets = %+v, want %+v", hc.Buckets, wantBuckets)
+	}
+	for i, w := range wantBuckets {
+		if hc.Buckets[i] != w {
+			t.Errorf("hc bucket[%d] = %+v, want %+v", i, hc.Buckets[i], w)
+		}
+	}
+	if want := time.Unix(1700000000, 0).UTC(); !hc.ObservedAt.Equal(want) {
+		t.Errorf("hc ObservedAt = %v, want %v", hc.ObservedAt, want)
+	}
+
+	np := dump.Histograms[1]
+	if np.MetricName != nodepoolTransitionMetric || np.ResourceKind != "NodePool" || np.Condition != "Ready" {
+		t.Errorf("np identity = %q/%q/%q", np.MetricName, np.ResourceKind, np.Condition)
+	}
+	if np.SampleCount != 2 || np.SampleSum != 400 {
+		t.Errorf("np count/sum = %d/%v, want 2/400", np.SampleCount, np.SampleSum)
+	}
+	if len(np.Buckets) != 1 || np.Buckets[0] != (HistogramBucket{LE: 1200, Count: 2}) {
+		t.Errorf("np buckets = %+v", np.Buckets)
+	}
+}
+
+func TestParseDumpSelectsOnePodPerGroup(t *testing.T) {
+	pod := func(podName string, count, sum string) []string {
+		return []string{
+			histSeries(hostedClusterTransitionMetric+"_bucket", "Available", podName, "600", count, 1700000000),
+			histSeries(hostedClusterTransitionMetric+"_bucket", "Available", podName, "+Inf", count, 1700000000),
+			histSeries(hostedClusterTransitionMetric+"_count", "Available", podName, "", count, 1700000000),
+			histSeries(hostedClusterTransitionMetric+"_sum", "Available", podName, "", sum, 1700000000),
+		}
+	}
+
+	tests := []struct {
+		name      string
+		series    []string
+		wantCount uint64
+	}{
+		{
+			name:      "higher sample count wins",
+			series:    append(pod("op-a", "2", "900"), pod("op-b", "3", "300")...),
+			wantCount: 3,
+		},
+		{
+			name:      "tie on count uses higher sum",
+			series:    append(pod("op-a", "3", "500"), pod("op-b", "3", "300")...),
+			wantCount: 3,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dump, err := ParseDump(queryRangeJSON(tc.series...))
+			if err != nil {
+				t.Fatalf("ParseDump() error: %v", err)
+			}
+			if len(dump.Histograms) != 1 {
+				t.Fatalf("got %d histograms, want exactly 1 (replicas collapse)", len(dump.Histograms))
+			}
+			if dump.Histograms[0].SampleCount != tc.wantCount {
+				t.Fatalf("SampleCount = %d, want %d", dump.Histograms[0].SampleCount, tc.wantCount)
+			}
+		})
+	}
+}
+
+func TestBetterSnapshotLexTiebreak(t *testing.T) {
+	mk := func(pod string) histSnapshot {
+		return histSnapshot{pod: pod, hist: Histogram{SampleCount: 5, SampleSum: 100}}
+	}
+	if !betterSnapshot(mk("a-0"), mk("z-0")) {
+		t.Error("lexicographically smaller pod should win an exact tie")
+	}
+	if betterSnapshot(mk("z-0"), mk("a-0")) {
+		t.Error("lexicographically larger pod should not win an exact tie")
+	}
+}
+
+func TestParseDumpInfBucketFallbackCount(t *testing.T) {
+	raw := queryRangeJSON(
+		histSeries(hostedClusterTransitionMetric+"_bucket", "Available", "op-0", "600", "7", 1700000000),
+		histSeries(hostedClusterTransitionMetric+"_bucket", "Available", "op-0", "+Inf", "9", 1700000000),
+	)
+	dump, err := ParseDump(raw)
+	if err != nil {
+		t.Fatalf("ParseDump() error: %v", err)
+	}
+	if len(dump.Histograms) != 1 {
+		t.Fatalf("got %d histograms, want 1", len(dump.Histograms))
+	}
+	if dump.Histograms[0].SampleCount != 9 {
+		t.Errorf("SampleCount = %d, want 9 from +Inf fallback", dump.Histograms[0].SampleCount)
+	}
+}
+
+func TestParseDumpSkipsEmptyConditionAndZeroCount(t *testing.T) {
+	raw := queryRangeJSON(
+		histSeries(hostedClusterTransitionMetric+"_bucket", "", "op-0", "600", "5", 1700000000),
+		histSeries(hostedClusterTransitionMetric+"_bucket", "Available", "op-0", "600", "0", 1700000000),
+		histSeries(hostedClusterTransitionMetric+"_count", "Available", "op-0", "", "0", 1700000000),
+	)
+	dump, err := ParseDump(raw)
+	if err != nil {
+		t.Fatalf("ParseDump() error: %v", err)
+	}
+	if len(dump.Histograms) != 0 {
+		t.Fatalf("got %d histograms, want 0: %+v", len(dump.Histograms), dump.Histograms)
+	}
+}
+
+func TestMergeHistogramsMixedBucketBounds(t *testing.T) {
+	pre := Histogram{
+		SampleCount: 10, SampleSum: 1000,
+		Buckets: []HistogramBucket{{LE: 100, Count: 2}, {LE: 300, Count: 6}, {LE: 600, Count: 9}},
+	}
+	post := Histogram{
+		SampleCount: 4, SampleSum: 500,
+		Buckets: []HistogramBucket{
+			{LE: 100, Count: 1}, {LE: 300, Count: 2}, {LE: 600, Count: 3},
+			{LE: 1200, Count: 4}, {LE: 2400, Count: 4},
+		},
+	}
+
+	buckets, totalCount, totalSum := MergeHistograms([]Histogram{pre, post})
+	if totalCount != 14 {
+		t.Errorf("totalCount = %d, want 14", totalCount)
+	}
+	if totalSum != 1500 {
+		t.Errorf("totalSum = %v, want 1500", totalSum)
+	}
+	want := []HistogramBucket{{LE: 100, Count: 3}, {LE: 300, Count: 8}, {LE: 600, Count: 12}}
+	if len(buckets) != len(want) {
+		t.Fatalf("merged buckets = %+v, want %+v", buckets, want)
+	}
+	for i, w := range want {
+		if buckets[i] != w {
+			t.Errorf("bucket[%d] = %+v, want %+v", i, buckets[i], w)
+		}
+	}
+}
+
+func TestMergeHistogramsUsesAllBucketsWhenPostOnly(t *testing.T) {
+	a := Histogram{SampleCount: 3, SampleSum: 100, Buckets: []HistogramBucket{{LE: 600, Count: 2}, {LE: 2400, Count: 3}}}
+	b := Histogram{SampleCount: 2, SampleSum: 50, Buckets: []HistogramBucket{{LE: 600, Count: 1}, {LE: 2400, Count: 2}}}
+
+	buckets, totalCount, _ := MergeHistograms([]Histogram{a, b})
+	if totalCount != 5 {
+		t.Errorf("totalCount = %d, want 5", totalCount)
+	}
+	want := []HistogramBucket{{LE: 600, Count: 3}, {LE: 2400, Count: 5}}
+	if len(buckets) != len(want) {
+		t.Fatalf("buckets = %+v, want %+v", buckets, want)
+	}
+	for i, w := range want {
+		if buckets[i] != w {
+			t.Errorf("bucket[%d] = %+v, want %+v", i, buckets[i], w)
+		}
+	}
+}
+
+func TestMergeHistogramsSkipsEmptyBuilds(t *testing.T) {
+	real := Histogram{SampleCount: 2, SampleSum: 10, Buckets: []HistogramBucket{{LE: 600, Count: 2}}}
+	empty := Histogram{SampleCount: 0, SampleSum: 0}
+	buckets, totalCount, _ := MergeHistograms([]Histogram{real, empty})
+	if totalCount != 2 {
+		t.Errorf("totalCount = %d, want 2", totalCount)
+	}
+	if len(buckets) != 1 || buckets[0] != (HistogramBucket{LE: 600, Count: 2}) {
+		t.Errorf("buckets = %+v", buckets)
+	}
+}
+
+func TestHistogramQuantile(t *testing.T) {
+	buckets := []HistogramBucket{{LE: 100, Count: 50}, {LE: 600, Count: 90}}
+
+	tests := []struct {
+		name       string
+		q          float64
+		buckets    []HistogramBucket
+		totalCount uint64
+		want       float64
+		wantOK     bool
+	}{
+		{name: "interpolate median", q: 0.50, buckets: buckets, totalCount: 100, want: 100, wantOK: true},
+		{name: "interpolate p95", q: 0.95, buckets: buckets, totalCount: 100,
+			// rank=95, in [90,100] overflow -> clamp to 600.
+			want: 600, wantOK: true},
+		{name: "q0 returns first bound", q: 0, buckets: buckets, totalCount: 100, want: 0, wantOK: true},
+		{name: "q1 clamps to highest finite", q: 1, buckets: buckets, totalCount: 100, want: 600, wantOK: true},
+		{name: "rank beyond finite falls in +Inf", q: 0.99, buckets: buckets, totalCount: 100, want: 600, wantOK: true},
+		{name: "zero total count", q: 0.5, buckets: buckets, totalCount: 0, wantOK: false},
+		{name: "empty buckets", q: 0.5, buckets: nil, totalCount: 10, wantOK: false},
+		{name: "q below range", q: -0.1, buckets: buckets, totalCount: 10, wantOK: false},
+		{name: "q above range", q: 1.1, buckets: buckets, totalCount: 10, wantOK: false},
+		{name: "equal adjacent counts", q: 0.5, buckets: []HistogramBucket{{LE: 100, Count: 5}, {LE: 200, Count: 5}}, totalCount: 10, want: 100, wantOK: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := HistogramQuantile(tc.q, tc.buckets, tc.totalCount)
+			if ok != tc.wantOK {
+				t.Fatalf("ok = %v, want %v", ok, tc.wantOK)
+			}
+			if ok && got != tc.want {
+				t.Errorf("value = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

@@ -776,6 +776,62 @@
       <div class="pager" id="variantPager" hidden></div>
     </section>
 
+    <section class="panel" id="promMetricsPanel" style="margin-bottom:20px;">
+      <div class="panel-head">
+        <div>
+          <div class="heading-row">
+            <h2>Operator Prometheus Metrics</h2>
+            <button type="button" class="info-icon" data-glossary="prom_metrics" aria-label="Explain operator Prometheus metrics">i</button>
+          </div>
+          <div class="hint">Live hypershift-operator Prometheus metrics exported by hypershift-dump-extra (CNTRLPLANE-5186 &amp; CNTRLPLANE-5188), independent of YAML condition timestamps.</div>
+        </div>
+        <span class="pill" id="promCoveragePill" hidden></span>
+      </div>
+      <div class="chart-empty" id="promEmptyState" hidden style="position:static;height:auto;padding:36px 28px;">
+        No post-CNTRLPLANE-5186 builds have been scraped in this window yet &mdash; Prometheus gauges and CNTRLPLANE-5188 transition histograms will appear automatically once new e2e-v2 builds complete.
+      </div>
+      <div id="promContent" hidden>
+        <h3 class="h3-sub">Transient Lifecycle Gauges (prom_observations)</h3>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Platform</th>
+                <th>Condition</th>
+                <th>Metric</th>
+                <th>Samples (Builds)</th>
+                <th>p50</th>
+                <th>p95</th>
+                <th>Min</th>
+                <th>Max</th>
+              </tr>
+            </thead>
+            <tbody id="promGaugesBody"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="promGaugesPager" hidden></div>
+        <h3 class="h3-sub">Transition Duration Histograms (CNTRLPLANE-5188)</h3>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Platform</th>
+                <th>Resource</th>
+                <th>Condition</th>
+                <th>Samples (Builds)</th>
+                <th>Mean</th>
+                <th>p50 (hist)</th>
+                <th>p95 (hist)</th>
+                <th>Bucket Ceiling</th>
+              </tr>
+            </thead>
+            <tbody id="promHistBody"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="promHistPager" hidden></div>
+      </div>
+    </section>
+
     <section class="panel" id="prPanel" style="margin-bottom:20px;">
       <div class="panel-head">
         <div>
@@ -1587,7 +1643,8 @@
           fetchJSON(`/api/v1/slowmode?${params.toString()}`),
           fetchJSON(`/api/v1/phases?${params.toString()}`),
           fetchJSON(`/api/v1/variants?${params.toString()}`),
-          fetchJSON('/healthz')
+          fetchJSON('/healthz'),
+          fetchJSON(`/api/v1/prommetrics?${params.toString()}`)
         ]);
 
         const [trends, breakdown, runsData, pods, teardown] = await Promise.all([
@@ -1610,6 +1667,7 @@
         const phases = optionalValue(2);
         const variants = optionalValue(3);
         const health = optionalValue(4);
+        const promMetrics = optionalValue(5);
 
         renderCards(summary, passRate, slowMode);
         renderHealth(health);
@@ -1623,6 +1681,7 @@
         renderPassRate(passRate);
         renderSlowMode(slowMode);
         renderPhases(phases);
+        renderPromMetrics(promMetrics);
 
         $('openMetricsLink').href =
           `/api/v1/openmetrics?days=${params.get('days')}&only_success=${params.get('only_success')}&exclude_flapped=${params.get('exclude_flapped')}`;
@@ -2947,6 +3006,95 @@
       refreshFiltered();
     }
 
+    // renderPromMetrics draws the hypershift-operator Prometheus summary:
+    // transient per-cluster gauges from prom_observations and the aggregate
+    // HostedCluster/NodePool transition histograms from CNTRLPLANE-5188.
+    function renderPromMetrics(data) {
+      const gauges = data && Array.isArray(data.gauges) ? data.gauges : [];
+      const hists = data && Array.isArray(data.histograms) ? data.histograms : [];
+      const builds = data && isNum(data.builds_with_dump) ? Number(data.builds_with_dump) : 0;
+
+      const pill = $('promCoveragePill');
+      if (pill) {
+        pill.textContent = `${builds} builds with dump`;
+        pill.hidden = false;
+      }
+
+      const empty = !data || (builds === 0 && !gauges.length && !hists.length);
+      $('promEmptyState').hidden = !empty;
+      $('promContent').hidden = empty;
+      if (empty) {
+        $('promGaugesBody').innerHTML = '';
+        $('promHistBody').innerHTML = '';
+        hidePager($('promGaugesPager'));
+        hidePager($('promHistPager'));
+        return;
+      }
+
+      const gaugeRows = gauges.slice().sort((a, b) =>
+        comparePlatforms(a.platform, b.platform) ||
+        String(a.metric_name).localeCompare(String(b.metric_name)) ||
+        String(a.condition).localeCompare(String(b.condition)));
+      renderPagedTable({
+        key: 'promGauges',
+        rows: gaugeRows,
+        tbodyId: 'promGaugesBody',
+        pagerId: 'promGaugesPager',
+        emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No transient lifecycle gauges have been scraped for the selected filters yet.</td></tr>',
+        renderRow: (r) => {
+          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const kind = r.resource_kind
+            ? `<div style="color:var(--muted);font-size:0.72rem">${escapeHtml(r.resource_kind)}</div>`
+            : '';
+          return `
+            <tr>
+              <td><span class="badge ${pCls}">${escapeHtml(String(r.platform).toUpperCase())}</span></td>
+              <td>${escapeHtml(r.condition || '—')}</td>
+              <td class="mono">${escapeHtml(r.metric_name)}${kind}</td>
+              <td>${r.samples} <span style="color:var(--muted)">(${r.builds})</span></td>
+              <td>${fmtSec(r.p50_sec)}</td>
+              <td>${fmtSec(r.p95_sec)}</td>
+              <td>${fmtSec(r.min_sec)}</td>
+              <td>${fmtSec(r.max_sec)}</td>
+            </tr>
+          `;
+        }
+      });
+
+      const histRows = hists.slice().sort((a, b) =>
+        comparePlatforms(a.platform, b.platform) ||
+        String(a.resource_kind).localeCompare(String(b.resource_kind)) ||
+        String(a.condition).localeCompare(String(b.condition)));
+      renderPagedTable({
+        key: 'promHist',
+        rows: histRows,
+        tbodyId: 'promHistBody',
+        pagerId: 'promHistPager',
+        emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No transition histograms have been scraped for the selected filters yet.</td></tr>',
+        renderRow: (r) => {
+          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const maxLE = isNum(r.max_bucket_le) ? Math.round(Number(r.max_bucket_le)) : null;
+          const overflow = isNum(r.overflow_count) ? Number(r.overflow_count) : 0;
+          const ceiling = maxLE === null ? '—' : `\u2264${maxLE}s`;
+          const overflowTag = overflow > 0 && maxLE !== null
+            ? ` <span class="pill pill-regression" style="padding:1px 7px;font-size:0.68rem">+${overflow} &gt;${maxLE}s</span>`
+            : '';
+          return `
+            <tr>
+              <td><span class="badge ${pCls}">${escapeHtml(String(r.platform).toUpperCase())}</span></td>
+              <td>${escapeHtml(r.resource_kind || '—')}</td>
+              <td>${escapeHtml(r.condition || '—')}</td>
+              <td>${r.sample_count} <span style="color:var(--muted)">(${r.builds})</span></td>
+              <td>${fmtSec(r.mean_sec)}</td>
+              <td>${fmtSec(r.p50_sec)}</td>
+              <td>${fmtSec(r.p95_sec)}</td>
+              <td>${ceiling}${overflowTag}</td>
+            </tr>
+          `;
+        }
+      });
+    }
+
     // Recent Scraped Prow Runs is paginated server-side: /api/v1/runs returns
     // one limit-sized page plus (when the server supports it) the total match
     // count. renders from the full payload so the pager can show "of Z".
@@ -3303,6 +3451,10 @@
         teardown: {
           title: 'Teardown Performance',
           desc: `HostedCluster destroy, infra destroy, and total destroy durations, including failed teardowns.`,
+        },
+        prom_metrics: {
+          title: 'Operator Prometheus Metrics',
+          desc: 'Real hypershift-operator Prometheus metrics captured by hypershift-dump-extra (CNTRLPLANE-5186 & CNTRLPLANE-5188): per-cluster transient lifecycle gauges and aggregate HostedCluster/NodePool transition histograms with buckets up to 2400s.',
         },
       },
       'Statistics & Quality': {
