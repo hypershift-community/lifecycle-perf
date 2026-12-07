@@ -90,8 +90,8 @@ func TestFormatHistograms(t *testing.T) {
 	values := sampleValues(t, out)
 
 	// aws/ci/Available: 3, 7, 25, 700, 2000 -> cumulative counts per bucket.
-	bounds := []float64{5, 10, 20, 30, 60, 90, 120, 180, 240, 300, 360, 480, 600, 720, 900, 1200, 1800}
-	cumulative := []uint64{1, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4}
+	bounds := []float64{5, 10, 20, 30, 60, 90, 120, 180, 240, 300, 360, 480, 600, 720, 900, 1200, 1500, 1800, 2400}
+	cumulative := []uint64{1, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 5}
 	for i, bound := range bounds {
 		key := bucketKey(hostedMetric, "aws", "ci", "Available", strconv.Itoa(int(bound)))
 		assertValue(t, values, key, float64(cumulative[i]))
@@ -132,6 +132,29 @@ func TestFormatHistograms(t *testing.T) {
 	if !strings.HasSuffix(out, "# EOF\n") {
 		t.Fatalf("output does not end with %q:\n%s", "# EOF\n", out)
 	}
+}
+
+func TestFormatHistogramLateBuckets(t *testing.T) {
+	at := time.Unix(1_700_000_000, 0)
+	// 1400s lands in le="1500"; 2100s lands in le="2400"; 3000s only in +Inf.
+	samples := []store.OpenMetricsSample{
+		histSample(hostedMetric, "aws", "ci", "Available", 1400, at),
+		histSample(hostedMetric, "aws", "ci", "Available", 2100, at),
+		histSample(hostedMetric, "aws", "ci", "Available", 3000, at),
+	}
+
+	out := Format(samples)
+	values := sampleValues(t, out)
+
+	// Cumulative counts: nothing up to le="1200"; 1400 counts at le="1500";
+	// 2100 counts at le="2400"; the 3000s sample only at +Inf.
+	assertValue(t, values, bucketKey(hostedMetric, "aws", "ci", "Available", "1200"), 0)
+	assertValue(t, values, bucketKey(hostedMetric, "aws", "ci", "Available", "1500"), 1)
+	assertValue(t, values, bucketKey(hostedMetric, "aws", "ci", "Available", "1800"), 1)
+	assertValue(t, values, bucketKey(hostedMetric, "aws", "ci", "Available", "2400"), 2)
+	assertValue(t, values, bucketKey(hostedMetric, "aws", "ci", "Available", "+Inf"), 3)
+	assertValue(t, values, seriesKey(hostedMetric+"_count", "aws", "ci", "Available"), 3)
+	assertValue(t, values, seriesKey(hostedMetric+"_sum", "aws", "ci", "Available"), 6500)
 }
 
 func TestFormatIsOrderIndependent(t *testing.T) {

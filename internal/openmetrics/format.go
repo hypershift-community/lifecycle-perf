@@ -26,7 +26,7 @@ const (
 // histogramBuckets are the finite upper bounds, in seconds, of the synthesized
 // transition histograms. The implicit +Inf bucket is appended at write time.
 var histogramBuckets = []float64{
-	5, 10, 20, 30, 60, 90, 120, 180, 240, 300, 360, 480, 600, 720, 900, 1200, 1800,
+	5, 10, 20, 30, 60, 90, 120, 180, 240, 300, 360, 480, 600, 720, 900, 1200, 1500, 1800, 2400,
 }
 
 // histogramFamilies describes the histogram families synthesized by grouping
