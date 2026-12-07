@@ -280,3 +280,47 @@ func TestLivePostgresQueries(t *testing.T) {
 		t.Errorf("PoolStats = %+v", pm)
 	}
 }
+
+// TestLiveScraperHeartbeat verifies that a recorded heartbeat advances the
+// freshness timestamps returned by GetHealthStatus and GetSummary even when it
+// is newer than every prow_runs.scraped_at (the quiet-period case).
+func TestLiveScraperHeartbeat(t *testing.T) {
+	dsn := os.Getenv("HCPPERF_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("HCPPERF_TEST_DATABASE_URL not set; skipping live PostgreSQL check")
+	}
+	ctx := context.Background()
+	st, err := NewPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	beat := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+	if err := st.RecordScrapeHeartbeat(ctx, beat, 7, 0, 0); err != nil {
+		t.Fatalf("RecordScrapeHeartbeat: %v", err)
+	}
+	// Upsert must be idempotent: a second write replaces the row, not duplicates.
+	if err := st.RecordScrapeHeartbeat(ctx, beat, 9, 1, 0); err != nil {
+		t.Fatalf("RecordScrapeHeartbeat (upsert): %v", err)
+	}
+
+	health, err := st.GetHealthStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetHealthStatus: %v", err)
+	}
+	if health.LastScrapedAt == nil || !health.LastScrapedAt.Equal(beat) {
+		t.Errorf("health.LastScrapedAt = %v, want heartbeat %v", health.LastScrapedAt, beat)
+	}
+
+	summary, err := st.GetSummary(ctx, TrendFilter{})
+	if err != nil {
+		t.Fatalf("GetSummary: %v", err)
+	}
+	if summary.LastScrapedAt == nil || !summary.LastScrapedAt.Equal(beat) {
+		t.Errorf("summary.LastScrapedAt = %v, want heartbeat %v", summary.LastScrapedAt, beat)
+	}
+}

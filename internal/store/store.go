@@ -288,6 +288,14 @@ type ScrapeLocker interface {
 	TryAcquireScrapeLock(ctx context.Context) (release func(context.Context) error, acquired bool, err error)
 }
 
+// ScrapeHeartbeatRecorder records that the scraper completed a clean discovery
+// pass, independent of whether it found any new builds. Freshness queries read
+// this timestamp so a quiet period (no new builds) is not mistaken for a
+// stale-data outage.
+type ScrapeHeartbeatRecorder interface {
+	RecordScrapeHeartbeat(ctx context.Context, at time.Time, discovered, scraped, failed int) error
+}
+
 // HealthStatus reports liveness of the data pipeline itself: whether the
 // database answers, how long since the scraper last wrote a run, and how stale
 // the newest scraped run is.

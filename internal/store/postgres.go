@@ -28,6 +28,9 @@ var migration003PodAndTeardownSQL string
 //go:embed migrations/004_sre_observability.sql
 var migration004SREObservabilitySQL string
 
+//go:embed migrations/005_scraper_heartbeat.sql
+var migration005ScraperHeartbeatSQL string
+
 type migration struct {
 	name string
 	sql  string
@@ -39,6 +42,7 @@ var migrations = []migration{
 	{name: "002_prom_observations.sql", sql: migration002PromObservationsSQL},
 	{name: "003_pod_and_teardown.sql", sql: migration003PodAndTeardownSQL},
 	{name: "004_sre_observability.sql", sql: migration004SREObservabilitySQL},
+	{name: "005_scraper_heartbeat.sql", sql: migration005ScraperHeartbeatSQL},
 }
 
 type PostgresStore struct {
@@ -46,8 +50,9 @@ type PostgresStore struct {
 }
 
 var (
-	_ ScrapeLocker = (*PostgresStore)(nil)
-	_ SREStore     = (*PostgresStore)(nil)
+	_ ScrapeLocker            = (*PostgresStore)(nil)
+	_ SREStore                = (*PostgresStore)(nil)
+	_ ScrapeHeartbeatRecorder = (*PostgresStore)(nil)
 )
 
 func NewPostgres(ctx context.Context, databaseURL string) (*PostgresStore, error) {
@@ -173,6 +178,28 @@ func (s *PostgresStore) Migrate(ctx context.Context) error {
 		if _, err := s.pool.Exec(ctx, m.sql); err != nil {
 			return fmt.Errorf("apply %s: %w", m.name, err)
 		}
+	}
+	return nil
+}
+
+// RecordScrapeHeartbeat upserts the single scraper_heartbeat row with the time
+// the scraper finished a clean discovery pass and the pass's counters. A zero
+// "at" defaults to now so callers can omit the clock.
+func (s *PostgresStore) RecordScrapeHeartbeat(ctx context.Context, at time.Time, discovered, scraped, failed int) error {
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO scraper_heartbeat (id, last_scraped_at, discovered, scraped, failed)
+		VALUES (1, $1, $2, $3, $4)
+		ON CONFLICT (id) DO UPDATE SET
+			last_scraped_at = EXCLUDED.last_scraped_at,
+			discovered      = EXCLUDED.discovered,
+			scraped         = EXCLUDED.scraped,
+			failed          = EXCLUDED.failed
+	`, at, discovered, scraped, failed)
+	if err != nil {
+		return fmt.Errorf("record scraper heartbeat: %w", err)
 	}
 	return nil
 }
@@ -398,7 +425,10 @@ func (s *PostgresStore) GetSummary(ctx context.Context, filter TrendFilter) (*Su
 	err := s.pool.QueryRow(ctx, `
 		SELECT
 			(SELECT COUNT(*) FROM prow_runs r`+runWhere+`),
-			(SELECT MAX(r.scraped_at) FROM prow_runs r`+runWhere+`),
+			GREATEST(
+				(SELECT MAX(r.scraped_at) FROM prow_runs r`+runWhere+`),
+				(SELECT last_scraped_at FROM scraper_heartbeat WHERE id = 1)
+			),
 			(SELECT MIN(r.started_at) FROM prow_runs r`+runWhere+`),
 			(SELECT MAX(r.started_at) FROM prow_runs r`+runWhere+`)
 	`, runScope.args...).Scan(&out.TotalRuns, &out.LastScrapedAt, &out.OldestRunAt, &out.NewestRunAt)
@@ -1519,7 +1549,13 @@ func (s *PostgresStore) GetHealthStatus(ctx context.Context) (*HealthStatus, err
 	}
 	out := &HealthStatus{Healthy: true}
 	if err := s.pool.QueryRow(ctx,
-		`SELECT MAX(scraped_at), MAX(started_at), COUNT(*) FROM prow_runs`,
+		`SELECT
+			GREATEST(
+				(SELECT MAX(scraped_at) FROM prow_runs),
+				(SELECT last_scraped_at FROM scraper_heartbeat WHERE id = 1)
+			),
+			(SELECT MAX(started_at) FROM prow_runs),
+			(SELECT COUNT(*) FROM prow_runs)`,
 	).Scan(&out.LastScrapedAt, &out.NewestRunStartedAt, &out.TotalRuns); err != nil {
 		return nil, fmt.Errorf("query pipeline health: %w", err)
 	}

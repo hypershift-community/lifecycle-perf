@@ -11,6 +11,7 @@ func TestMigrationsAreOrderedAndIdempotent(t *testing.T) {
 		"002_prom_observations.sql",
 		"003_pod_and_teardown.sql",
 		"004_sre_observability.sql",
+		"005_scraper_heartbeat.sql",
 	}
 	if len(migrations) != len(wantNames) {
 		t.Fatalf("got %d migrations, want %d", len(migrations), len(wantNames))
@@ -77,6 +78,21 @@ func TestSREObservabilityMigrationIsIdempotent(t *testing.T) {
 	} {
 		if !strings.Contains(migration004SREObservabilitySQL, want) {
 			t.Errorf("004_sre_observability.sql not idempotent: missing %q", want)
+		}
+	}
+}
+
+func TestScraperHeartbeatMigrationDefinesSingleRowTable(t *testing.T) {
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS scraper_heartbeat",
+		"id              SMALLINT PRIMARY KEY CHECK (id = 1)",
+		"last_scraped_at TIMESTAMPTZ NOT NULL",
+		"discovered      INTEGER NOT NULL DEFAULT 0",
+		"scraped         INTEGER NOT NULL DEFAULT 0",
+		"failed          INTEGER NOT NULL DEFAULT 0",
+	} {
+		if !strings.Contains(migration005ScraperHeartbeatSQL, want) {
+			t.Errorf("005_scraper_heartbeat.sql missing %q", want)
 		}
 	}
 }

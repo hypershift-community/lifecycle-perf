@@ -215,17 +215,28 @@ func (f *fakeArtifactSource) fetchCallsSnapshot() []string {
 type fakeRunStore struct {
 	store.Store
 
-	mu          sync.Mutex
-	existing    map[string]bool
-	hasBuildErr error
-	saveErr     error
-	promSaveErr error
-	runs        map[string]store.RunRecord
-	clusters    map[string][]parser.ClusterTiming
-	promObs     map[string][]promdump.Observation
-	podTimings  []savedPodTimings
-	teardowns   map[string][]parser.TeardownTiming
-	hasBuildIDs []string
+	mu           sync.Mutex
+	existing     map[string]bool
+	hasBuildErr  error
+	saveErr      error
+	promSaveErr  error
+	runs         map[string]store.RunRecord
+	clusters     map[string][]parser.ClusterTiming
+	promObs      map[string][]promdump.Observation
+	podTimings   []savedPodTimings
+	teardowns    map[string][]parser.TeardownTiming
+	hasBuildIDs  []string
+	heartbeats   []recordedHeartbeat
+	heartbeatErr error
+}
+
+// recordedHeartbeat captures one RecordScrapeHeartbeat call so tests can assert
+// the heartbeat was (or was not) written and with which counters.
+type recordedHeartbeat struct {
+	at         time.Time
+	discovered int
+	scraped    int
+	failed     int
 }
 
 // savedPodTimings records one SavePodTimings call so tests can assert which
@@ -302,6 +313,28 @@ func (f *fakeRunStore) SaveTeardownTimings(_ context.Context, buildID string, te
 
 	f.teardowns[buildID] = append([]parser.TeardownTiming(nil), teardowns...)
 	return nil
+}
+
+func (f *fakeRunStore) RecordScrapeHeartbeat(_ context.Context, at time.Time, discovered, scraped, failed int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if f.heartbeatErr != nil {
+		return f.heartbeatErr
+	}
+	f.heartbeats = append(f.heartbeats, recordedHeartbeat{
+		at:         at,
+		discovered: discovered,
+		scraped:    scraped,
+		failed:     failed,
+	})
+	return nil
+}
+
+func (f *fakeRunStore) heartbeatSnapshot() []recordedHeartbeat {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]recordedHeartbeat(nil), f.heartbeats...)
 }
 
 func (f *fakeRunStore) snapshot() (map[string]store.RunRecord, map[string][]parser.ClusterTiming) {
@@ -1520,5 +1553,82 @@ func TestScrapeJobSavesFailedTeardowns(t *testing.T) {
 	if td.InfraDestroySec != nil || td.TotalDestroySec != nil {
 		t.Errorf("teardown infra/total durations = %v/%v, want nil for an incomplete destroy",
 			td.InfraDestroySec, td.TotalDestroySec)
+	}
+}
+
+func TestScrapeJobsRecordsHeartbeatOnQuietCycle(t *testing.T) {
+	const buildID = "build-already-scraped"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	st := newFakeRunStore()
+	st.existing[buildID] = true // every build skipped -> a quiet cycle
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJobs(context.Background(), []config.JobConfig{testJob})
+	if err != nil {
+		t.Fatalf("ScrapeJobs returned error: %v", err)
+	}
+	if stats.Scraped != 0 || stats.Skipped != 1 {
+		t.Errorf("stats = %+v, want Scraped=0 Skipped=1", stats)
+	}
+
+	beats := st.heartbeatSnapshot()
+	if len(beats) != 1 {
+		t.Fatalf("recorded %d heartbeats, want 1 for a quiet cycle", len(beats))
+	}
+	if beats[0].discovered != 1 || beats[0].scraped != 0 || beats[0].failed != 0 {
+		t.Errorf("heartbeat = %+v, want discovered=1 scraped=0 failed=0", beats[0])
+	}
+}
+
+func TestScrapeJobsRecordsHeartbeatWhenScrapingNewBuilds(t *testing.T) {
+	const buildID = "build-new"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuild(buildID)}
+	addBuildArtifacts(src, gcsPrefixFor(buildID), testJob.Target,
+		variantFixture{dir: "public-114c483186/", name: "public-" + buildID},
+	)
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJobs(context.Background(), []config.JobConfig{testJob})
+	if err != nil {
+		t.Fatalf("ScrapeJobs returned error: %v", err)
+	}
+	if stats.Scraped != 1 {
+		t.Errorf("stats = %+v, want Scraped=1", stats)
+	}
+
+	beats := st.heartbeatSnapshot()
+	if len(beats) != 1 {
+		t.Fatalf("recorded %d heartbeats, want 1 after a completed scrape", len(beats))
+	}
+	if beats[0].discovered != 1 || beats[0].scraped != 1 || beats[0].failed != 0 {
+		t.Errorf("heartbeat = %+v, want discovered=1 scraped=1 failed=0", beats[0])
+	}
+}
+
+func TestScrapeJobsSkipsHeartbeatOnDiscoveryFailure(t *testing.T) {
+	src := newFakeArtifactSource()
+	src.buildsErrByJob[testJob.Name] = errors.New("prow unavailable")
+	st := newFakeRunStore()
+
+	if _, err := New(src, st, testConfig(), testLogger()).ScrapeJobs(context.Background(), []config.JobConfig{testJob}); err != nil {
+		t.Fatalf("ScrapeJobs returned error, want per-job isolation: %v", err)
+	}
+
+	if beats := st.heartbeatSnapshot(); len(beats) != 0 {
+		t.Fatalf("recorded %d heartbeats after a discovery failure, want 0 (must not mask outage)", len(beats))
+	}
+}
+
+func TestScrapeJobsSkipsHeartbeatWhenHeartbeatWriteFails(t *testing.T) {
+	src := newFakeArtifactSource()
+	st := newFakeRunStore()
+	st.heartbeatErr = errors.New("db down")
+
+	// A heartbeat write failure must not fail the scrape itself.
+	if _, err := New(src, st, testConfig(), testLogger()).ScrapeJobs(context.Background(), []config.JobConfig{testJob}); err != nil {
+		t.Fatalf("ScrapeJobs returned error on heartbeat write failure: %v", err)
 	}
 }

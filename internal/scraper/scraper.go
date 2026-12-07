@@ -98,14 +98,36 @@ func (s *Scraper) ScrapeJobs(ctx context.Context, jobs []config.JobConfig) (RunS
 	perJob := s.scrapeBuilds(ctx, interleaveTasks(discoveries))
 
 	var total RunStats
+	discoveryOK := true
 	for i, d := range discoveries {
+		if d.err != nil {
+			discoveryOK = false
+		}
 		stats := addStats(d.stats, perJob[i])
 		total = addStats(total, stats)
 		if len(d.pending) > 0 {
 			s.logJobComplete(d.job, stats)
 		}
 	}
+	s.recordHeartbeat(ctx, jobs, total, discoveryOK)
 	return total, nil
+}
+
+// recordHeartbeat records a clean scrape cycle so freshness queries advance even
+// when no new builds were found. It deliberately skips the write when there are
+// no jobs, when any job's discovery failed, or when the context was canceled:
+// those are real outages and must still trip the stale-data banner.
+func (s *Scraper) recordHeartbeat(ctx context.Context, jobs []config.JobConfig, total RunStats, discoveryOK bool) {
+	if len(jobs) == 0 || !discoveryOK || ctx.Err() != nil {
+		return
+	}
+	rec, ok := s.store.(store.ScrapeHeartbeatRecorder)
+	if !ok {
+		return
+	}
+	if err := rec.RecordScrapeHeartbeat(ctx, time.Now().UTC(), total.Discovered, total.Scraped, total.Failed); err != nil {
+		s.logger.Warn("record scraper heartbeat failed", "err", err)
+	}
 }
 
 // ScrapeJob scrapes a single job through the same discovery and build-worker
@@ -129,6 +151,7 @@ type jobDiscovery struct {
 	job     config.JobConfig
 	pending []gcs.BuildSummary
 	stats   RunStats // Discovered and Skipped are populated during discovery.
+	err     error    // Non-nil when ListRecentBuilds failed for this job.
 }
 
 // discoverJobs runs discoverJob for every job concurrently and returns the
@@ -160,6 +183,7 @@ func (s *Scraper) discoverJob(ctx context.Context, job config.JobConfig) (jobDis
 
 	builds, err := s.source.ListRecentBuilds(ctx, job.Name, job.JobType, s.maxPages, s.maxBuilds)
 	if err != nil {
+		d.err = err
 		return d, fmt.Errorf("list builds for %s: %w", job.Name, err)
 	}
 	d.stats.Discovered = len(builds)
