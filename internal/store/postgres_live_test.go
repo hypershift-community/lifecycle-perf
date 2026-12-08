@@ -104,7 +104,7 @@ func TestLivePostgresQueries(t *testing.T) {
 
 	if summary, err := st.GetSummary(ctx, filter); err != nil {
 		t.Errorf("GetSummary: %v", err)
-	} else if len(summary.AvailableReleaseVersions) != 1 || summary.AvailableReleaseVersions[0] != "4.19.0" {
+	} else if len(summary.AvailableReleaseVersions) != 1 || summary.AvailableReleaseVersions[0] != "4.19" {
 		t.Errorf("GetSummary release versions = %+v", summary.AvailableReleaseVersions)
 	} else if summary.TotalRuns != 2 {
 		t.Errorf("GetSummary total runs = %d, want 2", summary.TotalRuns)
@@ -151,6 +151,13 @@ func TestLivePostgresQueries(t *testing.T) {
 		t.Errorf("ListRuns release filter: %v", err)
 	} else if total != 1 || len(runs) != 1 || runs[0].BuildID != buildID {
 		t.Errorf("ListRuns release filter total=%d runs=%+v", total, runs)
+	}
+	releaseMinor := runFilter
+	releaseMinor.ReleaseVersion = "4.19"
+	if runs, total, err := st.ListRuns(ctx, releaseMinor); err != nil {
+		t.Errorf("ListRuns minor release filter: %v", err)
+	} else if total != 1 || len(runs) != 1 || runs[0].BuildID != buildID {
+		t.Errorf("ListRuns minor release filter total=%d runs=%+v", total, runs)
 	}
 	jobFiltered := runFilter
 	jobFiltered.JobName = "periodic-livetest"

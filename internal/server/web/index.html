@@ -500,9 +500,9 @@
         <select id="platformSel">
           <option value="all">All Platforms</option>
           <option value="aws">AWS (e2e-v2-aws)</option>
-          <option value="azure">Azure Self-Managed</option>
+          <option value="azure">Azure (e2e-v2-azure-self-managed)</option>
           <option value="gcp">GCP (e2e-v2-gke)</option>
-          <option value="kubevirt">KubeVirt</option>
+          <option value="kubevirt">KubeVirt (e2e-kubevirt-aws-ovn-reduced)</option>
         </select>
       </div>
       <div class="field">
@@ -556,44 +556,43 @@
 
     <section class="cards" id="kpiCards"></section>
 
-    <section class="grid-2">
-      <div class="panel">
-        <div class="panel-head">
-          <div>
-            <div class="heading-row">
-              <h2 id="trendTitle">Milestone Trend</h2>
-              <button type="button" class="info-icon" data-glossary="base_sha" aria-label="Explain base SHA markers">i</button>
-            </div>
-            <div class="hint">Daily p50 line + per-cluster scatter points (click a point to open Spyglass)</div>
+    <section class="panel" style="margin-bottom:20px;">
+      <div class="panel-head">
+        <div>
+          <div class="heading-row">
+            <h2 id="trendTitle">Milestone Trend</h2>
+            <button type="button" class="info-icon" data-glossary="base_sha" aria-label="Explain base SHA markers">i</button>
           </div>
-          <div class="toolbar">
-            <span class="pill" id="trendTrunc" hidden></span>
-            <div class="seg-toggle" id="trendScaleToggle" role="group" aria-label="Trend Y-axis scale">
-              <button class="seg-btn is-active" data-scale="linear" aria-pressed="true" onclick="setTrendScale('linear')">Linear</button>
-              <button class="seg-btn" data-scale="log" aria-pressed="false" onclick="setTrendScale('log')">Log</button>
-            </div>
-            <button type="button" class="info-icon" data-glossary="log_scale" aria-label="Explain linear / log scale">i</button>
-            <label class="check-inline" title="Show dashed daily p95 lines and a faint p25–p75 band">
-              <input type="checkbox" id="trendOverlayChk" onchange="setTrendOverlay(this.checked)" />
-              p95 + IQR<button type="button" class="info-icon" data-glossary="percentiles_iqr" aria-label="Explain p95 and IQR overlay">i</button>
-            </label>
-          </div>
+          <div class="hint">Daily p50 line + per-cluster scatter points (click a point to open Spyglass)</div>
         </div>
-        <div class="chart-wrap">
-          <canvas id="trendChart"></canvas>
-          <div class="chart-empty" id="trendEmpty" hidden></div>
+        <div class="toolbar">
+          <span class="pill" id="trendTrunc" hidden></span>
+          <div class="seg-toggle" id="trendScaleToggle" role="group" aria-label="Trend Y-axis scale">
+            <button class="seg-btn is-active" data-scale="linear" aria-pressed="true" onclick="setTrendScale('linear')">Linear</button>
+            <button class="seg-btn" data-scale="log" aria-pressed="false" onclick="setTrendScale('log')">Log</button>
+          </div>
+          <button type="button" class="info-icon" data-glossary="log_scale" aria-label="Explain linear / log scale">i</button>
+          <label class="check-inline" title="Show dashed daily p95 lines and a faint p25–p75 band">
+            <input type="checkbox" id="trendOverlayChk" onchange="setTrendOverlay(this.checked)" />
+            p95 + IQR<button type="button" class="info-icon" data-glossary="percentiles_iqr" aria-label="Explain p95 and IQR overlay">i</button>
+          </label>
         </div>
       </div>
-      <div class="panel">
-        <div class="heading-row">
-          <h2 id="breakdownTitle">Milestone Waterfall (p50 / p95)</h2>
-          <button type="button" class="info-icon" data-glossary="milestone_waterfall" aria-label="Explain milestone waterfall">i</button>
-        </div>
-        <div class="hint">Time from resource creationTimestamp to condition=True</div>
-        <div class="chart-wrap" id="breakdownWrap">
-          <canvas id="breakdownChart"></canvas>
-          <div class="chart-empty" id="breakdownEmpty" hidden></div>
-        </div>
+      <div class="chart-wrap" style="height:380px;">
+        <canvas id="trendChart"></canvas>
+        <div class="chart-empty" id="trendEmpty" hidden></div>
+      </div>
+    </section>
+
+    <section class="panel" style="margin-bottom:20px;">
+      <div class="heading-row">
+        <h2 id="breakdownTitle">Milestone Waterfall (p50 / p95)</h2>
+        <button type="button" class="info-icon" data-glossary="milestone_waterfall" aria-label="Explain milestone waterfall">i</button>
+      </div>
+      <div class="hint">Time from resource creationTimestamp to condition=True</div>
+      <div class="chart-wrap" id="breakdownWrap">
+        <canvas id="breakdownChart"></canvas>
+        <div class="chart-empty" id="breakdownEmpty" hidden></div>
       </div>
     </section>
 
@@ -2687,9 +2686,12 @@
         return;
       }
       hideChartEmpty('breakdownChart', 'breakdownEmpty');
-      // Scale the panel so every milestone keeps a readable row when both
-      // platforms are selected (side-by-side bars need a touch more room).
-      $('breakdownWrap').style.height = `${Math.max(340, labels.length * (datasets.length > 1 ? 30 : 24) + 70)}px`;
+      // Full-width panel now stacks one grouped horizontal bar set per
+      // milestone, so give each milestone room proportional to how many
+      // platforms (bar groups) are visible. 4 platforms need ~40px per
+      // milestone to keep the grouped bars crisp; 1-2 platforms stay tighter.
+      const perMilestone = datasets.length >= 3 ? 42 : datasets.length === 2 ? 32 : 28;
+      $('breakdownWrap').style.height = `${Math.max(360, labels.length * perMilestone + 90)}px`;
 
       breakdownChart = new Chart(ctx, {
         type: 'bar',

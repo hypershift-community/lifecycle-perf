@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -375,6 +376,139 @@ func (f *sqlFilter) where() string {
 	return " WHERE " + strings.Join(f.clauses, " AND ")
 }
 
+// releaseStream is a normalized "<major>.<minor>" release stream, e.g. the
+// "5.2" that every 5.2.x CI tag belongs to.
+type releaseStream struct {
+	major int
+	minor int
+}
+
+// String renders the stream as "<major>.<minor>".
+func (s releaseStream) String() string {
+	return strconv.Itoa(s.major) + "." + strconv.Itoa(s.minor)
+}
+
+// parseDecimal reports whether s is a non-negative decimal integer and returns
+// its value.
+func parseDecimal(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
+}
+
+// releaseStreamOf parses a leading "<major>.<minor>" from v. It succeeds only
+// when the two integers are followed by end-of-string, "." or "-", so
+// "5.2.0-0.ci-2026-12-08" and "5.2" both yield 5.2 while "5.20" is not
+// confused with "5.2". rest is whatever followed the minor component.
+func releaseStreamOf(v string) (stream releaseStream, rest string, ok bool) {
+	dot := strings.IndexByte(v, '.')
+	if dot < 1 {
+		return releaseStream{}, "", false
+	}
+	major, ok := parseDecimal(v[:dot])
+	if !ok {
+		return releaseStream{}, "", false
+	}
+	tail := v[dot+1:]
+	end := 0
+	for end < len(tail) && tail[end] >= '0' && tail[end] <= '9' {
+		end++
+	}
+	minor, ok := parseDecimal(tail[:end])
+	if !ok {
+		return releaseStream{}, "", false
+	}
+	rest = tail[end:]
+	if rest != "" && rest[0] != '.' && rest[0] != '-' {
+		return releaseStream{}, "", false
+	}
+	return releaseStream{major: major, minor: minor}, rest, true
+}
+
+// isMinorReleaseVersion reports whether rv names a release stream rather than a
+// concrete tag: exactly "<major>.<minor>" with two decimal integers.
+func isMinorReleaseVersion(rv string) bool {
+	_, rest, ok := releaseStreamOf(strings.TrimSpace(rv))
+	return ok && rest == ""
+}
+
+// normalizeReleaseMinor collapses a concrete tag such as
+// "5.2.0-0.ci-2026-12-08-094914-test-ci-op-r4sg48sv-latest" to its stream
+// "5.2". Values without a "<major>.<minor>" prefix are returned trimmed and
+// unchanged.
+func normalizeReleaseMinor(v string) string {
+	v = strings.TrimSpace(v)
+	if stream, _, ok := releaseStreamOf(v); ok {
+		return stream.String()
+	}
+	return v
+}
+
+// normalizeReleaseVersions maps raw cluster release tags to their deduplicated
+// release streams, ordered newest-first numerically by (major, minor) so that
+// "4.21" sorts above "4.9". Non-version fallbacks follow, ascending. The
+// result is never nil.
+func normalizeReleaseVersions(raw []string) []string {
+	streams := make([]releaseStream, 0, len(raw))
+	fallbacks := make([]string, 0)
+	seen := make(map[string]bool, len(raw))
+	for _, v := range raw {
+		stream, _, ok := releaseStreamOf(strings.TrimSpace(v))
+		key := normalizeReleaseMinor(v)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if ok {
+			streams = append(streams, stream)
+		} else {
+			fallbacks = append(fallbacks, key)
+		}
+	}
+	sort.Slice(streams, func(i, j int) bool {
+		if streams[i].major != streams[j].major {
+			return streams[i].major > streams[j].major
+		}
+		return streams[i].minor > streams[j].minor
+	})
+	sort.Strings(fallbacks)
+	out := make([]string, 0, len(streams)+len(fallbacks))
+	for _, stream := range streams {
+		out = append(out, stream.String())
+	}
+	return append(out, fallbacks...)
+}
+
+// releaseVersionSQL renders the release_version predicate for col, or "" when
+// no filter is requested. A minor stream such as "5.2" matches the exact value
+// or any value prefixed with "5.2.", whose "." boundary keeps "5.2" from
+// matching "5.20.0". A concrete version such as "4.19.0" or a full CI tag
+// matches exactly, keeping direct API callers and stored tags working.
+func releaseVersionSQL(col, rv string) (string, []any) {
+	rv = strings.TrimSpace(rv)
+	if rv == "" || rv == "all" {
+		return "", nil
+	}
+	if isMinorReleaseVersion(rv) {
+		return "(" + col + " = ? OR " + col + " LIKE ?)", []any{rv, rv + ".%"}
+	}
+	return col + " = ?", []any{rv}
+}
+
+// appendReleaseVersionFilter adds the release_version predicate for col to f.
+func appendReleaseVersionFilter(f *sqlFilter, col, rv string) {
+	if cond, args := releaseVersionSQL(col, rv); cond != "" {
+		f.and(cond, args...)
+	}
+}
+
 func (s *PostgresStore) GetSummary(ctx context.Context, filter TrendFilter) (*SummaryStats, error) {
 	days := filter.Days
 	if days <= 0 {
@@ -580,6 +714,9 @@ func (s *PostgresStore) GetSummary(ctx context.Context, filter TrendFilter) (*Su
 				out.AvailableReleaseVersions = append(out.AvailableReleaseVersions, v)
 			}
 		}
+		// Cluster timings keep full CI tags; the dropdown wants stable
+		// release streams so every run of 5.2.x shares one option.
+		out.AvailableReleaseVersions = normalizeReleaseVersions(out.AvailableReleaseVersions)
 	}
 
 	varRows, err := s.pool.Query(ctx, `
@@ -697,9 +834,9 @@ func runVariantFilterSQL(f *sqlFilter, filter filterValues, runAlias string) {
 // runReleaseFilterSQL limits runs to those that provisioned the selected
 // release version.
 func runReleaseFilterSQL(f *sqlFilter, filter filterValues, runAlias string) {
-	if filter.ReleaseVersion != "" && filter.ReleaseVersion != "all" {
+	if cond, args := releaseVersionSQL("crv.release_version", filter.ReleaseVersion); cond != "" {
 		f.and("EXISTS (SELECT 1 FROM cluster_timings crv WHERE crv.build_id = "+runAlias+
-			".build_id AND crv.release_version = ?)", filter.ReleaseVersion)
+			".build_id AND "+cond+")", args...)
 	}
 }
 
@@ -708,9 +845,7 @@ func clusterFilterSQL(f *sqlFilter, filter filterValues, clusterAlias string) {
 	if filter.Variant != "" && filter.Variant != "all" {
 		f.and(clusterAlias+".variant = ?", filter.Variant)
 	}
-	if filter.ReleaseVersion != "" && filter.ReleaseVersion != "all" {
-		f.and(clusterAlias+".release_version = ?", filter.ReleaseVersion)
-	}
+	appendReleaseVersionFilter(f, clusterAlias+".release_version", filter.ReleaseVersion)
 }
 
 // milestoneFilterSQL appends milestone_timings-level predicates for
@@ -1797,27 +1932,7 @@ func (s *PostgresStore) GetSlowModeStats(ctx context.Context, filter TrendFilter
 // then passed through percentile_cont, so a p50 phase duration is a real
 // median rather than the (wrong) difference of two p50 milestones.
 func (s *PostgresStore) GetPhaseWaterfall(ctx context.Context, filter TrendFilter) ([]PhaseWaterfallItem, error) {
-	days := filter.Days
-	if days <= 0 {
-		days = 30
-	}
-	f := &sqlFilter{}
-	f.and("v.started_at >= NOW() - make_interval(days => ?)", days)
-	if filter.Platform != "" && filter.Platform != "all" {
-		f.and("v.platform = ?", filter.Platform)
-	}
-	if filter.JobName != "" && filter.JobName != "all" {
-		f.and("v.job_name = ?", filter.JobName)
-	}
-	if filter.Variant != "" && filter.Variant != "all" {
-		f.and("v.variant = ?", filter.Variant)
-	}
-	if filter.ReleaseVersion != "" && filter.ReleaseVersion != "all" {
-		f.and("v.release_version = ?", filter.ReleaseVersion)
-	}
-	if filter.OnlySuccess {
-		f.and("v.result = 'SUCCESS'")
-	}
+	f := phaseWaterfallFilterSQL(filter)
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT
@@ -1853,6 +1968,30 @@ func (s *PostgresStore) GetPhaseWaterfall(ctx context.Context, filter TrendFilte
 		return nil, fmt.Errorf("iterate phase waterfall: %w", err)
 	}
 	return out, nil
+}
+
+// phaseWaterfallFilterSQL builds the predicates for GetPhaseWaterfall.
+func phaseWaterfallFilterSQL(filter TrendFilter) *sqlFilter {
+	days := filter.Days
+	if days <= 0 {
+		days = 30
+	}
+	f := &sqlFilter{}
+	f.and("v.started_at >= NOW() - make_interval(days => ?)", days)
+	if filter.Platform != "" && filter.Platform != "all" {
+		f.and("v.platform = ?", filter.Platform)
+	}
+	if filter.JobName != "" && filter.JobName != "all" {
+		f.and("v.job_name = ?", filter.JobName)
+	}
+	if filter.Variant != "" && filter.Variant != "all" {
+		f.and("v.variant = ?", filter.Variant)
+	}
+	appendReleaseVersionFilter(f, "v.release_version", filter.ReleaseVersion)
+	if filter.OnlySuccess {
+		f.and("v.result = 'SUCCESS'")
+	}
+	return f
 }
 
 // GetVariantStats groups the selected milestone by platform and variant with

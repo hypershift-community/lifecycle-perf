@@ -735,7 +735,9 @@ func TestIndexHTMLGlossaryWiring(t *testing.T) {
 	for _, want := range []string{
 		`id="glossaryBtn"`, `id="glossaryModal"`, `id="infoPopover"`, "DEFAULT_PAGE_SIZE = 10",
 		`id="promMetricsPanel"`, "/api/v1/prommetrics",
-		`<option value="gcp">GCP (e2e-v2-gke)</option>`, `<option value="kubevirt">KubeVirt</option>`,
+		`<option value="gcp">GCP (e2e-v2-gke)</option>`,
+		`<option value="azure">Azure (e2e-v2-azure-self-managed)</option>`,
+		`<option value="kubevirt">KubeVirt (e2e-kubevirt-aws-ovn-reduced)</option>`,
 		`.badge-gcp`, `.badge-kubevirt`,
 		`const PLATFORM_ORDER = ['aws', 'azure', 'gcp', 'kubevirt']`,
 	} {
@@ -1874,5 +1876,56 @@ func TestMetricsEndpointAbsentWithoutOption(t *testing.T) {
 
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+}
+
+// TestIndexHTMLMilestonePanelsFullWidth guards the layout split: Milestone
+// Trend and Milestone Waterfall must each live in their own full-width
+// <section class="panel"> row, never sharing a cramped .grid-2 container,
+// so 4 platforms x ~18 milestones stay legible.
+func TestIndexHTMLMilestonePanelsFullWidth(t *testing.T) {
+	h := newTestServer(t, &fakeStore{})
+	rec := doRequest(t, h, http.MethodGet, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+
+	// Each chart must open inside a full-width panel section.
+	for _, tc := range []struct{ chartID, titleID string }{
+		{"trendChart", "trendTitle"},
+		{"breakdownChart", "breakdownTitle"},
+	} {
+		titleIdx := strings.Index(body, `id="`+tc.titleID+`"`)
+		if titleIdx == -1 {
+			t.Fatalf("missing %q", tc.titleID)
+		}
+		panicIdx := strings.Index(body, `id="`+tc.chartID+`"`)
+		if panicIdx == -1 {
+			t.Fatalf("missing %q", tc.chartID)
+		}
+		// The nearest <section> opening before the chart canvas must be a
+		// full-width panel, not a grid-2 container.
+		sectionIdx := strings.LastIndex(body[:panicIdx], `<section`)
+		if sectionIdx == -1 {
+			t.Fatalf("%s has no enclosing <section>", tc.chartID)
+		}
+		open := body[sectionIdx:panicIdx]
+		if !strings.Contains(open, `class="panel"`) {
+			t.Errorf("%s is not inside a full-width .panel section", tc.chartID)
+		}
+		if strings.Contains(open, `grid-2`) {
+			t.Errorf("%s still shares a .grid-2 container", tc.chartID)
+		}
+	}
+
+	// No .grid-2 section may contain both milestone charts.
+	for _, chunk := range strings.Split(body, `<section class="grid-2">`)[1:] {
+		if idx := strings.Index(chunk, `</section>`); idx != -1 {
+			chunk = chunk[:idx]
+		}
+		if strings.Contains(chunk, `id="trendChart"`) && strings.Contains(chunk, `id="breakdownChart"`) {
+			t.Error("trendChart and breakdownChart still share a .grid-2 section")
+		}
 	}
 }
