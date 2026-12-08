@@ -604,7 +604,7 @@
             <h2 id="passRateTitle">CI Pass Rate &amp; Failure Modes</h2>
             <button type="button" class="info-icon" data-glossary="pass_rate" aria-label="Explain CI pass rate">i</button>
           </div>
-          <div class="hint">Daily outcome mix (success / failure / aborted / no clusters) across every scraped run in the window — independent of the successful-runs-only latency filter</div>
+          <div class="hint">Daily outcome mix per platform in standard platform colors — solid = Success, striped = Failure, dotted = Aborted, outlined = No clusters (every scraped run in the window, independent of the successful-runs-only latency filter)</div>
         </div>
         <div class="head-tools">
           <button type="button" class="info-icon" data-glossary="no_clusters" aria-label="Explain no-cluster runs">i</button>
@@ -660,7 +660,7 @@
             <h2 id="phaseTitle">Lifecycle Phase Waterfall (Control Plane vs Data Plane)</h2>
             <button type="button" class="info-icon" data-glossary="phase_waterfall" aria-label="Explain lifecycle phase waterfall">i</button>
           </div>
-          <div class="hint">Per-cluster phase durations in lifecycle order — control-plane phases in platform colors, data-plane phases in contrasting shades</div>
+          <div class="hint">Per-cluster phase durations in lifecycle order — solid shades = control plane, diagonal stripes = data plane, in each platform's standard color</div>
         </div>
         <span class="pill" id="phasePill" hidden></span>
       </div>
@@ -1074,27 +1074,101 @@
     }
 
     // Single source of truth for platform styling so the waterfall, pod,
-    // teardown, trend, and daily-outcome charts all agree on each platform's
-    // label and colour family (AWS orange, Azure blue, GCP green, KubeVirt purple).
+    // teardown, trend, daily-outcome, slow-mode, and breakdown charts all agree
+    // on each platform's identity (AWS orange, Azure blue, GCP green, KubeVirt
+    // purple). Every derived colour string is built from `rgb` via
+    // platformRGBA so a hue only ever needs to change in one place.
     const PLATFORM_STYLE = {
-      aws: {
-        label: 'AWS', color: 'rgba(255,153,0,0.82)', solid: 'rgba(255,153,0,0.85)', faint: 'rgba(255,153,0,0.38)',
-        hex: '#ff9900', band: 'rgba(255,153,0,0.14)', p95: 'rgba(255,153,0,0.6)', scatter: 'rgba(255,153,0,0.45)'
-      },
-      azure: {
-        label: 'Azure', color: 'rgba(56,189,248,0.82)', solid: 'rgba(56,189,248,0.85)', faint: 'rgba(56,189,248,0.38)',
-        hex: '#38bdf8', band: 'rgba(56,189,248,0.14)', p95: 'rgba(56,189,248,0.6)', scatter: 'rgba(56,189,248,0.45)'
-      },
-      gcp: {
-        label: 'GCP', color: 'rgba(52,211,153,0.82)', solid: 'rgba(52,211,153,0.85)', faint: 'rgba(52,211,153,0.38)',
-        hex: '#34d399', band: 'rgba(52,211,153,0.14)', p95: 'rgba(52,211,153,0.6)', scatter: 'rgba(52,211,153,0.45)'
-      },
-      kubevirt: {
-        label: 'KubeVirt', color: 'rgba(167,139,250,0.82)', solid: 'rgba(167,139,250,0.85)', faint: 'rgba(167,139,250,0.38)',
-        hex: '#a78bfa', band: 'rgba(167,139,250,0.14)', p95: 'rgba(167,139,250,0.6)', scatter: 'rgba(167,139,250,0.45)'
-      }
+      aws: { label: 'AWS', hex: '#ff9900', rgb: [255, 153, 0] },
+      azure: { label: 'Azure', hex: '#38bdf8', rgb: [56, 189, 248] },
+      gcp: { label: 'GCP', hex: '#34d399', rgb: [52, 211, 153] },
+      kubevirt: { label: 'KubeVirt', hex: '#a78bfa', rgb: [167, 139, 250] }
     };
+    const PLATFORM_FALLBACK_RGB = [139, 155, 176];
     const PLATFORM_ORDER = ['aws', 'azure', 'gcp', 'kubevirt'];
+
+    // platformRGB returns the raw [r, g, b] triple for a platform, falling back
+    // to a neutral grey for unknown platforms.
+    function platformRGB(platform) {
+      const style = PLATFORM_STYLE[normalizePlatform(platform)];
+      return style ? style.rgb : PLATFORM_FALLBACK_RGB;
+    }
+
+    // platformRGBA renders a platform colour at an explicit alpha so charts
+    // never hardcode rgba() triples of their own.
+    function platformRGBA(platform, alpha) {
+      const [r, g, b] = platformRGB(platform);
+      const a = alpha === undefined ? 1 : alpha;
+      return `rgba(${r},${g},${b},${a})`;
+    }
+
+    // Derive the legacy named variants once so existing call sites keep working
+    // while the RGB triples above remain the only hue definitions.
+    for (const [key, style] of Object.entries(PLATFORM_STYLE)) {
+      style.color = platformRGBA(key, 0.82);
+      style.solid = platformRGBA(key, 0.85);
+      style.faint = platformRGBA(key, 0.38);
+      style.band = platformRGBA(key, 0.14);
+      style.p95 = platformRGBA(key, 0.6);
+      style.scatter = platformRGBA(key, 0.45);
+    }
+
+    // Pure-Canvas pattern tiles (no CDN dependency): 45 degree stripes and
+    // stipple dots drawn in the platform's own colour over a subtle tint of the
+    // same colour, so fill *style* can encode an outcome or plane without ever
+    // introducing a foreign hue. Patterns are cached per platform|kind|alpha.
+    const PLATFORM_PATTERN_TILE = 12;
+    const platformPatternCache = new Map();
+
+    function platformPattern(platform, kind, alpha) {
+      const a = alpha === undefined ? 0.85 : alpha;
+      const key = `${normalizePlatform(platform)}|${kind}|${a}`;
+      const cached = platformPatternCache.get(key);
+      if (cached) return cached;
+      const fallback = platformRGBA(platform, a);
+      const size = PLATFORM_PATTERN_TILE;
+      let tileCanvas = null;
+      let ctx = null;
+      try {
+        if (typeof document !== 'undefined' && document.createElement) {
+          tileCanvas = document.createElement('canvas');
+          tileCanvas.width = size;
+          tileCanvas.height = size;
+          ctx = tileCanvas.getContext('2d');
+        }
+      } catch (err) {
+        ctx = null;
+      }
+      if (!tileCanvas || !ctx || typeof ctx.createPattern !== 'function') return fallback;
+      const [r, g, b] = platformRGB(platform);
+      const inkAlpha = +(a * 0.95).toFixed(3);
+      ctx.fillStyle = `rgba(${r},${g},${b},${+(a * (kind === 'dots' ? 0.175 : 0.2)).toFixed(3)})`;
+      ctx.fillRect(0, 0, size, size);
+      if (kind === 'dots') {
+        ctx.fillStyle = `rgba(${r},${g},${b},${inkAlpha})`;
+        ctx.beginPath();
+        ctx.arc(size * 0.3, size * 0.3, 1.8, 0, Math.PI * 2);
+        ctx.arc(size * 0.8, size * 0.8, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = `rgba(${r},${g},${b},${inkAlpha})`;
+        ctx.lineWidth = 2.5;
+        for (let offset = -size; offset <= size; offset += size / 2) {
+          ctx.beginPath();
+          ctx.moveTo(offset, size);
+          ctx.lineTo(offset + size, 0);
+          ctx.stroke();
+        }
+      }
+      let pattern = fallback;
+      try {
+        pattern = ctx.createPattern(tileCanvas, 'repeat') || fallback;
+      } catch (err) {
+        pattern = fallback;
+      }
+      platformPatternCache.set(key, pattern);
+      return pattern;
+    }
 
     // normalizePlatform buckets any API platform string under its real,
     // lower-cased key so GCP and KubeVirt are never silently folded into AWS.
@@ -1128,8 +1202,8 @@
     }
 
     function platformChartColor(platform, variant) {
-      const style = PLATFORM_STYLE[platform];
-      if (!style) return 'rgba(139,155,176,0.6)';
+      const style = PLATFORM_STYLE[normalizePlatform(platform)];
+      if (!style) return platformRGBA(platform, 0.6);
       return style[variant || 'color'] || style.color;
     }
 
@@ -2116,25 +2190,44 @@
       banner.hidden = false;
     }
 
+    // Outcome identity is expressed purely through *fill style* + border in the
+    // platform's own colour, so AWS/Azure/GCP/KubeVirt bars stay distinguishable
+    // instead of every platform collapsing into the same green/red/amber bar.
     const OUTCOME_STYLE = {
-      success: { label: 'Success', color: 'rgba(34,197,94,ALPHA)' },
-      failure: { label: 'Failure', color: 'rgba(239,68,68,ALPHA)' },
-      aborted: { label: 'Aborted', color: 'rgba(245,158,11,ALPHA)' },
-      no_clusters: { label: 'No clusters', color: 'rgba(139,155,176,ALPHA)' }
+      success: { label: 'Success' },
+      failure: { label: 'Failure' },
+      aborted: { label: 'Aborted' },
+      no_clusters: { label: 'No clusters' }
     };
     const OUTCOME_ORDER = ['success', 'failure', 'aborted', 'no_clusters'];
 
-    function outcomeColor(outcome, platform) {
-      const style = OUTCOME_STYLE[outcome] || { color: 'rgba(139,155,176,ALPHA)' };
-      return style.color.replace('ALPHA', platformOutcomeAlpha(platform));
+    function outcomeFill(platform, outcome) {
+      switch (outcome) {
+        case 'failure':
+          return platformPattern(platform, 'stripe', 0.90);
+        case 'aborted':
+          return platformPattern(platform, 'dots', 0.80);
+        case 'no_clusters':
+          return platformRGBA(platform, 0.16);
+        default:
+          return platformRGBA(platform, 0.90);
+      }
     }
 
-    // Distinct outcome opacity per platform keeps the stacked daily bars legible
-    // when all four platforms are shown side by side (AWS 0.85 … KubeVirt 0.55).
-    const OUTCOME_ALPHAS = ['0.85', '0.45', '0.7', '0.55'];
-    function platformOutcomeAlpha(platform) {
-      const idx = PLATFORM_ORDER.indexOf(normalizePlatform(platform));
-      return idx === -1 ? '0.6' : OUTCOME_ALPHAS[idx % OUTCOME_ALPHAS.length];
+    function outcomeBorder(platform, outcome) {
+      switch (outcome) {
+        case 'failure':
+          return platformRGBA(platform, 0.95);
+        case 'aborted':
+        case 'no_clusters':
+          return platformRGBA(platform, 0.75);
+        default:
+          return '#0f1419';
+      }
+    }
+
+    function outcomeBorderWidth(outcome) {
+      return outcome === 'failure' || outcome === 'no_clusters' ? 1.5 : 1;
     }
 
     function renderPassRate(passRate) {
@@ -2186,11 +2279,13 @@
             type: 'bar',
             label: `${platformChartLabel(platform)} · ${OUTCOME_STYLE[outcome].label}`,
             data,
-            backgroundColor: outcomeColor(outcome, platform),
+            backgroundColor: outcomeFill(platform, outcome),
+            borderColor: outcomeBorder(platform, outcome),
+            borderWidth: outcomeBorderWidth(outcome),
+            borderSkipped: false,
             stack: platform,
             platform,
-            outcome,
-            borderWidth: 0
+            outcome
           });
         }
       }
@@ -2384,32 +2479,19 @@
       });
     }
 
-    // Control-plane phases render in each platform's own color; data-plane
-    // phases get a distinct hue (teal / violet) so the two planes never blur
-    // together in the stacked bar.
-    const PHASE_PALETTE = {
-      aws: {
-        control_plane: ['rgba(255,153,0,0.88)', 'rgba(255,153,0,0.7)', 'rgba(255,153,0,0.54)', 'rgba(255,153,0,0.4)'],
-        data_plane: ['rgba(20,184,166,0.85)', 'rgba(20,184,166,0.65)', 'rgba(20,184,166,0.48)', 'rgba(20,184,166,0.34)']
-      },
-      azure: {
-        control_plane: ['rgba(56,189,248,0.88)', 'rgba(56,189,248,0.7)', 'rgba(56,189,248,0.54)', 'rgba(56,189,248,0.4)'],
-        data_plane: ['rgba(167,139,250,0.85)', 'rgba(167,139,250,0.65)', 'rgba(167,139,250,0.48)', 'rgba(167,139,250,0.34)']
-      },
-      gcp: {
-        control_plane: ['rgba(52,211,153,0.88)', 'rgba(52,211,153,0.7)', 'rgba(52,211,153,0.54)', 'rgba(52,211,153,0.4)'],
-        data_plane: ['rgba(163,230,53,0.85)', 'rgba(163,230,53,0.65)', 'rgba(163,230,53,0.48)', 'rgba(163,230,53,0.34)']
-      },
-      kubevirt: {
-        control_plane: ['rgba(167,139,250,0.88)', 'rgba(167,139,250,0.7)', 'rgba(167,139,250,0.54)', 'rgba(167,139,250,0.4)'],
-        data_plane: ['rgba(244,114,182,0.85)', 'rgba(244,114,182,0.65)', 'rgba(244,114,182,0.48)', 'rgba(244,114,182,0.34)']
-      }
-    };
+    // Every phase segment stays strictly inside its platform's own standard
+    // colour: control-plane phases are stepped solid shades, data-plane phases
+    // are stepped diagonal stripes of the *same* colour. Fill style (not a new
+    // hue) is what keeps the two planes visually distinct.
+    const PHASE_CONTROL_ALPHAS = [0.92, 0.76, 0.60, 0.45];
+    const PHASE_DATA_ALPHAS = [0.90, 0.65, 0.48, 0.35];
 
     function phaseColor(platform, plane, idx) {
-      const family = PHASE_PALETTE[platform] && PHASE_PALETTE[platform][plane === 'data_plane' ? 'data_plane' : 'control_plane'];
-      if (!family) return 'rgba(139,155,176,0.6)';
-      return family[Math.min(idx, family.length - 1)];
+      const i = Math.min(Math.max(Number(idx) || 0, 0), PHASE_CONTROL_ALPHAS.length - 1);
+      if (plane === 'data_plane') {
+        return platformPattern(platform, 'stripe', PHASE_DATA_ALPHAS[i]);
+      }
+      return platformRGBA(platform, PHASE_CONTROL_ALPHAS[i]);
     }
 
     function planeLabel(plane) {
@@ -2494,7 +2576,8 @@
           }),
           backgroundColor: platforms.map(platform => phaseColor(platform, plane, idx)),
           borderColor: platforms.map(() => '#0f1419'),
-          borderWidth: 1,
+          borderWidth: 1.5,
+          borderSkipped: false,
           plane,
           phaseName: name,
           stack: 'phases'

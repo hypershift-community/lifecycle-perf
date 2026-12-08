@@ -789,6 +789,80 @@ func TestIndexHTMLGlossaryWiring(t *testing.T) {
 	}
 }
 
+// TestIndexHTMLStandardPlatformColors locks in the four standard platform hues
+// as the single colour identity for every chart: it checks the PLATFORM_STYLE
+// RGB triples, that the shared platformRGBA/platformPattern helpers exist, and
+// that no foreign hue (the old data-plane teal/lime/pink or semantic
+// green/red/amber outcome fills) creeps back into the charting code.
+func TestIndexHTMLStandardPlatformColors(t *testing.T) {
+	h := newTestServer(t, &fakeStore{})
+	rec := doRequest(t, h, http.MethodGet, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+
+	for _, want := range []string{
+		// Single source of truth: the four standard RGB triples.
+		"aws: { label: 'AWS', hex: '#ff9900', rgb: [255, 153, 0] }",
+		"azure: { label: 'Azure', hex: '#38bdf8', rgb: [56, 189, 248] }",
+		"gcp: { label: 'GCP', hex: '#34d399', rgb: [52, 211, 153] }",
+		"kubevirt: { label: 'KubeVirt', hex: '#a78bfa', rgb: [167, 139, 250] }",
+		// Shared helpers used by every chart.
+		"function platformRGBA(platform, alpha)",
+		"function platformPattern(platform, kind, alpha)",
+		"ctx.createPattern(tileCanvas, 'repeat')",
+		"const platformPatternCache = new Map()",
+		// Pass-rate chart: fill style + border in the platform's own colour.
+		"function outcomeFill(platform, outcome)",
+		"function outcomeBorder(platform, outcome)",
+		"platformPattern(platform, 'stripe', 0.90)",
+		"platformPattern(platform, 'dots', 0.80)",
+		"solid = Success, striped = Failure, dotted = Aborted, outlined = No clusters",
+		// Phase waterfall: stepped solid control-plane vs striped data-plane.
+		"const PHASE_CONTROL_ALPHAS = [0.92, 0.76, 0.60, 0.45]",
+		"const PHASE_DATA_ALPHAS = [0.90, 0.65, 0.48, 0.35]",
+		"solid shades = control plane, diagonal stripes = data plane",
+		// The five remaining charts must keep resolving colour through PLATFORM_STYLE.
+		"platformChartColor(key, 'hex')",
+		"platformChartColor(key, 'band')",
+		"platformChartColor(key, 'p95')",
+		"platformChartColor(key, 'scatter')",
+		"backgroundColor: platformChartColor(platform, 'solid')",
+		"backgroundColor: platformChartColor(platform, 'faint')",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("index page is missing %q", want)
+		}
+	}
+
+	for _, banned := range []string{
+		// Obsolete outcome palette and per-platform opacity hacks.
+		"OUTCOME_ALPHAS",
+		"platformOutcomeAlpha",
+		"outcomeColor(",
+		"rgba(34,197,94,ALPHA)",
+		"rgba(239,68,68,ALPHA)",
+		"rgba(245,158,11,ALPHA)",
+		// Foreign data-plane hues (teal / lime / pink) and the old palette table.
+		"PHASE_PALETTE",
+		"rgba(20,184,166",
+		"rgba(163,230,53",
+		"rgba(244,114,182",
+	} {
+		if strings.Contains(body, banned) {
+			t.Errorf("index page still contains obsolete/foreign colour usage %q", banned)
+		}
+	}
+
+	// The four platform badges must not introduce a fifth platform hue.
+	for _, hue := range []string{"#ff9900", "#38bdf8", "#34d399", "#a78bfa"} {
+		if n := strings.Count(body, hue); n < 2 {
+			t.Errorf("hex %s appears %d times, want at least 2 (CSS var + PLATFORM_STYLE)", hue, n)
+		}
+	}
+}
+
 // newPRReportStore returns a fake primed with one regressing and one improving
 // milestone so the built report exercises comparisons and the verdict.
 func newPRReportStore() *fakeStore {
