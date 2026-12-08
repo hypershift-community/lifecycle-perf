@@ -80,49 +80,69 @@ func jobHistoryURL(job JobConfig) string {
 	return prowJobHistoryBase + "/pr-logs/directory/" + job.Name
 }
 
-// periodicJobsForVersion returns the release-<version> periodic e2e jobs for
-// one OpenShift minor stream.
-func periodicJobsForVersion(version string) []JobConfig {
+// periodicSpec is the compact tuple for one job in a release periodic stream:
+// its platform, ci-operator target, artifact layout, and optional e2e step.
+type periodicSpec struct {
+	platform string
+	target   string
+	layout   string
+	e2eStep  string
+}
+
+// periodicStream is one release stream's ordered periodic job set.
+type periodicStream struct {
+	version string
+	specs   []periodicSpec
+}
+
+// v2PeriodicSpecs is the e2e-v2 set shared by the 5.2, 5.1, and 5.0 streams.
+var v2PeriodicSpecs = []periodicSpec{
+	{"aws", "e2e-v2-aws", LayoutV2, ""},
+	{"azure", "e2e-v2-azure-self-managed", LayoutV2, ""},
+	{"gcp", "e2e-v2-gke", LayoutV2, ""},
+	{"kubevirt", "e2e-kubevirt-aws-ovn-csi", LayoutV1Dump, ""},
+}
+
+// releasePeriodicStreams lists periodic streams in descending version order.
+// 4.22/4.21/4.20 dropped the GCP periodic and run Azure against e2e-aks on the
+// legacy layout, so they cover three platforms instead of four.
+var releasePeriodicStreams = []periodicStream{
+	{version: "5.2", specs: v2PeriodicSpecs},
+	{version: "5.1", specs: v2PeriodicSpecs},
+	{version: "5.0", specs: v2PeriodicSpecs},
+	{version: "4.22", specs: []periodicSpec{
+		{"aws", "e2e-v2-aws", LayoutV2, ""},
+		{"azure", "e2e-aks", LayoutV1E2E, "hypershift-azure-run-e2e"},
+		{"kubevirt", "e2e-kubevirt-aws-ovn-csi", LayoutV1Dump, ""},
+	}},
+	{version: "4.21", specs: []periodicSpec{
+		{"aws", "e2e-aws-ovn", LayoutV1E2E, "hypershift-aws-run-e2e-external"},
+		{"azure", "e2e-aks", LayoutV1E2E, "hypershift-azure-run-e2e"},
+		{"kubevirt", "e2e-kubevirt-aws-ovn-csi", LayoutV1Dump, ""},
+	}},
+	{version: "4.20", specs: []periodicSpec{
+		{"aws", "e2e-aws-ovn", LayoutV1E2E, "hypershift-aws-run-e2e-nested"},
+		{"azure", "e2e-aks", LayoutV1E2E, "hypershift-azure-run-e2e"},
+		{"kubevirt", "e2e-kubevirt-aws-ovn-csi", LayoutV1Dump, ""},
+	}},
+}
+
+// periodicJob expands one release periodic spec into its Prow JobConfig.
+func periodicJob(version string, spec periodicSpec) JobConfig {
 	branch := "release-" + version
-	prefix := "periodic-ci-openshift-hypershift-" + branch + "-periodics-"
-	return []JobConfig{
-		{
-			Name:     prefix + "e2e-v2-aws",
-			Platform: "aws",
-			Target:   "e2e-v2-aws",
-			JobType:  "periodic",
-			Branch:   branch,
-			Layout:   LayoutV2,
-		},
-		{
-			Name:     prefix + "e2e-v2-azure-self-managed",
-			Platform: "azure",
-			Target:   "e2e-v2-azure-self-managed",
-			JobType:  "periodic",
-			Branch:   branch,
-			Layout:   LayoutV2,
-		},
-		{
-			Name:     prefix + "e2e-v2-gke",
-			Platform: "gcp",
-			Target:   "e2e-v2-gke",
-			JobType:  "periodic",
-			Branch:   branch,
-			Layout:   LayoutV2,
-		},
-		{
-			Name:     prefix + "e2e-kubevirt-aws-ovn-csi",
-			Platform: "kubevirt",
-			Target:   "e2e-kubevirt-aws-ovn-csi",
-			JobType:  "periodic",
-			Branch:   branch,
-			Layout:   LayoutV1Dump,
-		},
+	return JobConfig{
+		Name:     "periodic-ci-openshift-hypershift-" + branch + "-periodics-" + spec.target,
+		Platform: spec.platform,
+		Target:   spec.target,
+		JobType:  "periodic",
+		Branch:   branch,
+		Layout:   spec.layout,
+		E2EStep:  spec.e2eStep,
 	}
 }
 
-// DefaultJobs returns the HyperShift main presubmit jobs followed by the 5.2
-// and 5.1 periodic streams.
+// DefaultJobs returns the HyperShift main presubmit jobs followed by every
+// release periodic stream in descending version order.
 func DefaultJobs() []JobConfig {
 	jobs := []JobConfig{
 		{
@@ -158,8 +178,11 @@ func DefaultJobs() []JobConfig {
 			Layout:   LayoutV1Dump,
 		},
 	}
-	jobs = append(jobs, periodicJobsForVersion("5.2")...)
-	jobs = append(jobs, periodicJobsForVersion("5.1")...)
+	for _, stream := range releasePeriodicStreams {
+		for _, spec := range stream.specs {
+			jobs = append(jobs, periodicJob(stream.version, spec))
+		}
+	}
 	return jobs
 }
 

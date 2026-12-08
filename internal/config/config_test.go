@@ -7,114 +7,51 @@ import (
 
 func TestDefaultJobs(t *testing.T) {
 	jobs := DefaultJobs()
-	if len(jobs) != 12 {
-		t.Fatalf("DefaultJobs() returned %d jobs, want 12", len(jobs))
+	if len(jobs) != 25 {
+		t.Fatalf("DefaultJobs() returned %d jobs, want 25", len(jobs))
 	}
 
-	want := []struct {
+	type wantJob struct {
 		name     string
 		platform string
 		target   string
 		jobType  string
 		branch   string
 		layout   string
-	}{
-		{
-			name:     "pull-ci-openshift-hypershift-main-e2e-v2-aws",
-			platform: "aws",
-			target:   "e2e-v2-aws",
-			jobType:  "presubmit",
-			branch:   "main",
-			layout:   LayoutV2,
-		},
-		{
-			name:     "pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed",
-			platform: "azure",
-			target:   "e2e-v2-azure-self-managed",
-			jobType:  "presubmit",
-			branch:   "main",
-			layout:   LayoutV2,
-		},
-		{
-			name:     "pull-ci-openshift-hypershift-main-e2e-v2-gke",
-			platform: "gcp",
-			target:   "e2e-v2-gke",
-			jobType:  "presubmit",
-			branch:   "main",
-			layout:   LayoutV2,
-		},
-		{
-			name:     "pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced",
-			platform: "kubevirt",
-			target:   "e2e-kubevirt-aws-ovn-reduced",
-			jobType:  "presubmit",
-			branch:   "main",
-			layout:   LayoutV1Dump,
-		},
-		{
-			name:     "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-aws",
-			platform: "aws",
-			target:   "e2e-v2-aws",
-			jobType:  "periodic",
-			branch:   "release-5.2",
-			layout:   LayoutV2,
-		},
-		{
-			name:     "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-azure-self-managed",
-			platform: "azure",
-			target:   "e2e-v2-azure-self-managed",
-			jobType:  "periodic",
-			branch:   "release-5.2",
-			layout:   LayoutV2,
-		},
-		{
-			name:     "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-gke",
-			platform: "gcp",
-			target:   "e2e-v2-gke",
-			jobType:  "periodic",
-			branch:   "release-5.2",
-			layout:   LayoutV2,
-		},
-		{
-			name:     "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-kubevirt-aws-ovn-csi",
-			platform: "kubevirt",
-			target:   "e2e-kubevirt-aws-ovn-csi",
-			jobType:  "periodic",
-			branch:   "release-5.2",
-			layout:   LayoutV1Dump,
-		},
-		{
-			name:     "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-aws",
-			platform: "aws",
-			target:   "e2e-v2-aws",
-			jobType:  "periodic",
-			branch:   "release-5.1",
-			layout:   LayoutV2,
-		},
-		{
-			name:     "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-azure-self-managed",
-			platform: "azure",
-			target:   "e2e-v2-azure-self-managed",
-			jobType:  "periodic",
-			branch:   "release-5.1",
-			layout:   LayoutV2,
-		},
-		{
-			name:     "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-gke",
-			platform: "gcp",
-			target:   "e2e-v2-gke",
-			jobType:  "periodic",
-			branch:   "release-5.1",
-			layout:   LayoutV2,
-		},
-		{
-			name:     "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-kubevirt-aws-ovn-csi",
-			platform: "kubevirt",
-			target:   "e2e-kubevirt-aws-ovn-csi",
-			jobType:  "periodic",
-			branch:   "release-5.1",
-			layout:   LayoutV1Dump,
-		},
+		e2eStep  string
+	}
+	want := []wantJob{
+		{"pull-ci-openshift-hypershift-main-e2e-v2-aws", "aws", "e2e-v2-aws", "presubmit", "main", LayoutV2, ""},
+		{"pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed", "azure", "e2e-v2-azure-self-managed", "presubmit", "main", LayoutV2, ""},
+		{"pull-ci-openshift-hypershift-main-e2e-v2-gke", "gcp", "e2e-v2-gke", "presubmit", "main", LayoutV2, ""},
+		{"pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced", "kubevirt", "e2e-kubevirt-aws-ovn-reduced", "presubmit", "main", LayoutV1Dump, ""},
+
+		{"periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-aws", "aws", "e2e-v2-aws", "periodic", "release-5.2", LayoutV2, ""},
+		{"periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-azure-self-managed", "azure", "e2e-v2-azure-self-managed", "periodic", "release-5.2", LayoutV2, ""},
+		{"periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-gke", "gcp", "e2e-v2-gke", "periodic", "release-5.2", LayoutV2, ""},
+		{"periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-kubevirt-aws-ovn-csi", "kubevirt", "e2e-kubevirt-aws-ovn-csi", "periodic", "release-5.2", LayoutV1Dump, ""},
+
+		{"periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-aws", "aws", "e2e-v2-aws", "periodic", "release-5.1", LayoutV2, ""},
+		{"periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-azure-self-managed", "azure", "e2e-v2-azure-self-managed", "periodic", "release-5.1", LayoutV2, ""},
+		{"periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-gke", "gcp", "e2e-v2-gke", "periodic", "release-5.1", LayoutV2, ""},
+		{"periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-kubevirt-aws-ovn-csi", "kubevirt", "e2e-kubevirt-aws-ovn-csi", "periodic", "release-5.1", LayoutV1Dump, ""},
+
+		{"periodic-ci-openshift-hypershift-release-5.0-periodics-e2e-v2-aws", "aws", "e2e-v2-aws", "periodic", "release-5.0", LayoutV2, ""},
+		{"periodic-ci-openshift-hypershift-release-5.0-periodics-e2e-v2-azure-self-managed", "azure", "e2e-v2-azure-self-managed", "periodic", "release-5.0", LayoutV2, ""},
+		{"periodic-ci-openshift-hypershift-release-5.0-periodics-e2e-v2-gke", "gcp", "e2e-v2-gke", "periodic", "release-5.0", LayoutV2, ""},
+		{"periodic-ci-openshift-hypershift-release-5.0-periodics-e2e-kubevirt-aws-ovn-csi", "kubevirt", "e2e-kubevirt-aws-ovn-csi", "periodic", "release-5.0", LayoutV1Dump, ""},
+
+		{"periodic-ci-openshift-hypershift-release-4.22-periodics-e2e-v2-aws", "aws", "e2e-v2-aws", "periodic", "release-4.22", LayoutV2, ""},
+		{"periodic-ci-openshift-hypershift-release-4.22-periodics-e2e-aks", "azure", "e2e-aks", "periodic", "release-4.22", LayoutV1E2E, "hypershift-azure-run-e2e"},
+		{"periodic-ci-openshift-hypershift-release-4.22-periodics-e2e-kubevirt-aws-ovn-csi", "kubevirt", "e2e-kubevirt-aws-ovn-csi", "periodic", "release-4.22", LayoutV1Dump, ""},
+
+		{"periodic-ci-openshift-hypershift-release-4.21-periodics-e2e-aws-ovn", "aws", "e2e-aws-ovn", "periodic", "release-4.21", LayoutV1E2E, "hypershift-aws-run-e2e-external"},
+		{"periodic-ci-openshift-hypershift-release-4.21-periodics-e2e-aks", "azure", "e2e-aks", "periodic", "release-4.21", LayoutV1E2E, "hypershift-azure-run-e2e"},
+		{"periodic-ci-openshift-hypershift-release-4.21-periodics-e2e-kubevirt-aws-ovn-csi", "kubevirt", "e2e-kubevirt-aws-ovn-csi", "periodic", "release-4.21", LayoutV1Dump, ""},
+
+		{"periodic-ci-openshift-hypershift-release-4.20-periodics-e2e-aws-ovn", "aws", "e2e-aws-ovn", "periodic", "release-4.20", LayoutV1E2E, "hypershift-aws-run-e2e-nested"},
+		{"periodic-ci-openshift-hypershift-release-4.20-periodics-e2e-aks", "azure", "e2e-aks", "periodic", "release-4.20", LayoutV1E2E, "hypershift-azure-run-e2e"},
+		{"periodic-ci-openshift-hypershift-release-4.20-periodics-e2e-kubevirt-aws-ovn-csi", "kubevirt", "e2e-kubevirt-aws-ovn-csi", "periodic", "release-4.20", LayoutV1Dump, ""},
 	}
 
 	for i, w := range want {
@@ -137,6 +74,9 @@ func TestDefaultJobs(t *testing.T) {
 		if job.Layout != w.layout {
 			t.Errorf("job[%d].Layout = %q, want %q", i, job.Layout, w.layout)
 		}
+		if job.E2EStep != w.e2eStep {
+			t.Errorf("job[%d].E2EStep = %q, want %q", i, job.E2EStep, w.e2eStep)
+		}
 		if got := job.EffectiveLayout(); got != w.layout {
 			t.Errorf("job[%d].EffectiveLayout() = %q, want %q", i, got, w.layout)
 		}
@@ -145,144 +85,131 @@ func TestDefaultJobs(t *testing.T) {
 
 func TestDefaultStreams(t *testing.T) {
 	streams := DefaultStreams()
-	want := []Stream{
+	if len(streams) != 7 {
+		t.Fatalf("DefaultStreams() returned %d streams, want 7", len(streams))
+	}
+
+	const historyBase = "https://prow.ci.openshift.org/job-history/gs/test-platform-results"
+	type wantJob struct {
+		platform string
+		target   string
+		layout   string
+	}
+	type wantStream struct {
+		slug, path, label, title, jobType, branch, version string
+		platforms                                          map[string]string
+		jobs                                               []wantJob
+	}
+	v2 := []wantJob{
+		{"aws", "e2e-v2-aws", LayoutV2},
+		{"azure", "e2e-v2-azure-self-managed", LayoutV2},
+		{"gcp", "e2e-v2-gke", LayoutV2},
+		{"kubevirt", "e2e-kubevirt-aws-ovn-csi", LayoutV1Dump},
+	}
+	v2Platforms := map[string]string{
+		"aws":      "e2e-v2-aws",
+		"azure":    "e2e-v2-azure-self-managed",
+		"gcp":      "e2e-v2-gke",
+		"kubevirt": "e2e-kubevirt-aws-ovn-csi",
+	}
+	legacyPlatforms := map[string]string{
+		"aws":      "e2e-aws-ovn",
+		"azure":    "e2e-aks",
+		"kubevirt": "e2e-kubevirt-aws-ovn-csi",
+	}
+	legacy422Platforms := map[string]string{
+		"aws":      "e2e-v2-aws",
+		"azure":    "e2e-aks",
+		"kubevirt": "e2e-kubevirt-aws-ovn-csi",
+	}
+	legacyJobs := func(awsTarget, awsLayout string) []wantJob {
+		return []wantJob{
+			{"aws", awsTarget, awsLayout},
+			{"azure", "e2e-aks", LayoutV1E2E},
+			{"kubevirt", "e2e-kubevirt-aws-ovn-csi", LayoutV1Dump},
+		}
+	}
+
+	want := []wantStream{
 		{
-			Slug:    "main-presubmits",
-			Path:    "/",
-			Label:   "Main Presubmits",
-			Title:   "Main Presubmits (main)",
-			JobType: "presubmit",
-			Branch:  "main",
-			Platforms: map[string]string{
+			slug: "main-presubmits", path: "/", label: "Main Presubmits",
+			title: "Main Presubmits (main)", jobType: "presubmit", branch: "main",
+			platforms: map[string]string{
 				"aws":      "e2e-v2-aws",
 				"azure":    "e2e-v2-azure-self-managed",
 				"gcp":      "e2e-v2-gke",
 				"kubevirt": "e2e-kubevirt-aws-ovn-reduced",
 			},
-			Jobs: []StreamJob{
-				{
-					Name:       "pull-ci-openshift-hypershift-main-e2e-v2-aws",
-					Platform:   "aws",
-					Target:     "e2e-v2-aws",
-					Layout:     LayoutV2,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-aws",
-				},
-				{
-					Name:       "pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed",
-					Platform:   "azure",
-					Target:     "e2e-v2-azure-self-managed",
-					Layout:     LayoutV2,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed",
-				},
-				{
-					Name:       "pull-ci-openshift-hypershift-main-e2e-v2-gke",
-					Platform:   "gcp",
-					Target:     "e2e-v2-gke",
-					Layout:     LayoutV2,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-gke",
-				},
-				{
-					Name:       "pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced",
-					Platform:   "kubevirt",
-					Target:     "e2e-kubevirt-aws-ovn-reduced",
-					Layout:     LayoutV1Dump,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced",
-				},
+			jobs: []wantJob{
+				{"aws", "e2e-v2-aws", LayoutV2},
+				{"azure", "e2e-v2-azure-self-managed", LayoutV2},
+				{"gcp", "e2e-v2-gke", LayoutV2},
+				{"kubevirt", "e2e-kubevirt-aws-ovn-reduced", LayoutV1Dump},
 			},
 		},
 		{
-			Slug:    "periodic-5.2",
-			Path:    "/periodics/5.2",
-			Label:   "OCP 5.2 Periodics",
-			Title:   "OCP 5.2 Periodics (release-5.2)",
-			JobType: "periodic",
-			Branch:  "release-5.2",
-			Version: "5.2",
-			Platforms: map[string]string{
-				"aws":      "e2e-v2-aws",
-				"azure":    "e2e-v2-azure-self-managed",
-				"gcp":      "e2e-v2-gke",
-				"kubevirt": "e2e-kubevirt-aws-ovn-csi",
-			},
-			Jobs: []StreamJob{
-				{
-					Name:       "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-aws",
-					Platform:   "aws",
-					Target:     "e2e-v2-aws",
-					Layout:     LayoutV2,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-aws",
-				},
-				{
-					Name:       "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-azure-self-managed",
-					Platform:   "azure",
-					Target:     "e2e-v2-azure-self-managed",
-					Layout:     LayoutV2,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-azure-self-managed",
-				},
-				{
-					Name:       "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-gke",
-					Platform:   "gcp",
-					Target:     "e2e-v2-gke",
-					Layout:     LayoutV2,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-gke",
-				},
-				{
-					Name:       "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-kubevirt-aws-ovn-csi",
-					Platform:   "kubevirt",
-					Target:     "e2e-kubevirt-aws-ovn-csi",
-					Layout:     LayoutV1Dump,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-kubevirt-aws-ovn-csi",
-				},
-			},
+			slug: "periodic-5.2", path: "/periodics/5.2", label: "OCP 5.2 Periodics",
+			title: "OCP 5.2 Periodics (release-5.2)", jobType: "periodic", branch: "release-5.2", version: "5.2",
+			platforms: v2Platforms, jobs: v2,
 		},
 		{
-			Slug:    "periodic-5.1",
-			Path:    "/periodics/5.1",
-			Label:   "OCP 5.1 Periodics",
-			Title:   "OCP 5.1 Periodics (release-5.1)",
-			JobType: "periodic",
-			Branch:  "release-5.1",
-			Version: "5.1",
-			Platforms: map[string]string{
-				"aws":      "e2e-v2-aws",
-				"azure":    "e2e-v2-azure-self-managed",
-				"gcp":      "e2e-v2-gke",
-				"kubevirt": "e2e-kubevirt-aws-ovn-csi",
-			},
-			Jobs: []StreamJob{
-				{
-					Name:       "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-aws",
-					Platform:   "aws",
-					Target:     "e2e-v2-aws",
-					Layout:     LayoutV2,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-aws",
-				},
-				{
-					Name:       "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-azure-self-managed",
-					Platform:   "azure",
-					Target:     "e2e-v2-azure-self-managed",
-					Layout:     LayoutV2,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-azure-self-managed",
-				},
-				{
-					Name:       "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-gke",
-					Platform:   "gcp",
-					Target:     "e2e-v2-gke",
-					Layout:     LayoutV2,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-gke",
-				},
-				{
-					Name:       "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-kubevirt-aws-ovn-csi",
-					Platform:   "kubevirt",
-					Target:     "e2e-kubevirt-aws-ovn-csi",
-					Layout:     LayoutV1Dump,
-					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-kubevirt-aws-ovn-csi",
-				},
-			},
+			slug: "periodic-5.1", path: "/periodics/5.1", label: "OCP 5.1 Periodics",
+			title: "OCP 5.1 Periodics (release-5.1)", jobType: "periodic", branch: "release-5.1", version: "5.1",
+			platforms: v2Platforms, jobs: v2,
+		},
+		{
+			slug: "periodic-5.0", path: "/periodics/5.0", label: "OCP 5.0 Periodics",
+			title: "OCP 5.0 Periodics (release-5.0)", jobType: "periodic", branch: "release-5.0", version: "5.0",
+			platforms: v2Platforms, jobs: v2,
+		},
+		{
+			slug: "periodic-4.22", path: "/periodics/4.22", label: "OCP 4.22 Periodics",
+			title: "OCP 4.22 Periodics (release-4.22)", jobType: "periodic", branch: "release-4.22", version: "4.22",
+			platforms: legacy422Platforms, jobs: legacyJobs("e2e-v2-aws", LayoutV2),
+		},
+		{
+			slug: "periodic-4.21", path: "/periodics/4.21", label: "OCP 4.21 Periodics",
+			title: "OCP 4.21 Periodics (release-4.21)", jobType: "periodic", branch: "release-4.21", version: "4.21",
+			platforms: legacyPlatforms, jobs: legacyJobs("e2e-aws-ovn", LayoutV1E2E),
+		},
+		{
+			slug: "periodic-4.20", path: "/periodics/4.20", label: "OCP 4.20 Periodics",
+			title: "OCP 4.20 Periodics (release-4.20)", jobType: "periodic", branch: "release-4.20", version: "4.20",
+			platforms: legacyPlatforms, jobs: legacyJobs("e2e-aws-ovn", LayoutV1E2E),
 		},
 	}
-	if !reflect.DeepEqual(streams, want) {
-		t.Fatalf("DefaultStreams() = %+v, want %+v", streams, want)
+
+	for i, w := range want {
+		stream := streams[i]
+		if stream.Slug != w.slug || stream.Path != w.path || stream.Label != w.label ||
+			stream.Title != w.title || stream.JobType != w.jobType || stream.Branch != w.branch ||
+			stream.Version != w.version {
+			t.Errorf("stream[%d] = %+v, want slug %q path %q title %q", i, stream, w.slug, w.path, w.title)
+		}
+		if !reflect.DeepEqual(stream.Platforms, w.platforms) {
+			t.Errorf("%s Platforms = %v, want %v", w.slug, stream.Platforms, w.platforms)
+		}
+		if len(stream.Jobs) != len(w.jobs) {
+			t.Fatalf("%s jobs = %+v, want %d entries", w.slug, stream.Jobs, len(w.jobs))
+		}
+		prefix, dir := "pull-ci-openshift-hypershift-"+w.branch+"-", "pr-logs/directory"
+		if w.jobType == "periodic" {
+			prefix, dir = "periodic-ci-openshift-hypershift-"+w.branch+"-periodics-", "logs"
+		}
+		for j, wj := range w.jobs {
+			job := stream.Jobs[j]
+			name := prefix + wj.target
+			wantJob := StreamJob{
+				Name:       name,
+				Platform:   wj.platform,
+				Target:     wj.target,
+				Layout:     wj.layout,
+				HistoryURL: historyBase + "/" + dir + "/" + name,
+			}
+			if job != wantJob {
+				t.Errorf("%s job[%d] = %+v, want %+v", w.slug, j, job, wantJob)
+			}
+		}
 	}
 }
 

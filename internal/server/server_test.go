@@ -760,66 +760,110 @@ func TestStreamsEndpoint(t *testing.T) {
 	got := decodeJSON[struct {
 		Streams []config.Stream `json:"streams"`
 	}](t, rec.Body.Bytes())
-	if len(got.Streams) != 3 {
-		t.Fatalf("streams = %+v, want main plus two periodic streams", got.Streams)
+	if len(got.Streams) != 7 {
+		t.Fatalf("streams = %+v, want main plus six periodic streams", got.Streams)
 	}
+
+	v2Platforms := map[string]string{
+		"aws":      "e2e-v2-aws",
+		"azure":    "e2e-v2-azure-self-managed",
+		"gcp":      "e2e-v2-gke",
+		"kubevirt": "e2e-kubevirt-aws-ovn-csi",
+	}
+	legacyPlatforms := map[string]string{
+		"aws":      "e2e-aws-ovn",
+		"azure":    "e2e-aks",
+		"kubevirt": "e2e-kubevirt-aws-ovn-csi",
+	}
+	legacy422Platforms := map[string]string{
+		"aws":      "e2e-v2-aws",
+		"azure":    "e2e-aks",
+		"kubevirt": "e2e-kubevirt-aws-ovn-csi",
+	}
+
 	want := []struct {
-		slug    string
-		path    string
-		jobType string
-		branch  string
-		version string
+		slug      string
+		path      string
+		jobType   string
+		branch    string
+		version   string
+		platforms map[string]string
 	}{
-		{"main-presubmits", "/", "presubmit", "main", ""},
-		{"periodic-5.2", "/periodics/5.2", "periodic", "release-5.2", "5.2"},
-		{"periodic-5.1", "/periodics/5.1", "periodic", "release-5.1", "5.1"},
+		{"main-presubmits", "/", "presubmit", "main", "", map[string]string{
+			"aws":      "e2e-v2-aws",
+			"azure":    "e2e-v2-azure-self-managed",
+			"gcp":      "e2e-v2-gke",
+			"kubevirt": "e2e-kubevirt-aws-ovn-reduced",
+		}},
+		{"periodic-5.2", "/periodics/5.2", "periodic", "release-5.2", "5.2", v2Platforms},
+		{"periodic-5.1", "/periodics/5.1", "periodic", "release-5.1", "5.1", v2Platforms},
+		{"periodic-5.0", "/periodics/5.0", "periodic", "release-5.0", "5.0", v2Platforms},
+		{"periodic-4.22", "/periodics/4.22", "periodic", "release-4.22", "4.22", legacy422Platforms},
+		{"periodic-4.21", "/periodics/4.21", "periodic", "release-4.21", "4.21", legacyPlatforms},
+		{"periodic-4.20", "/periodics/4.20", "periodic", "release-4.20", "4.20", legacyPlatforms},
 	}
+
+	const historyBase = "https://prow.ci.openshift.org/job-history/gs/test-platform-results"
 	for i, w := range want {
 		stream := got.Streams[i]
 		if stream.Slug != w.slug || stream.Path != w.path || stream.JobType != w.jobType ||
 			stream.Branch != w.branch || stream.Version != w.version {
-			t.Errorf("stream[%d] = %+v, want %+v", i, stream, w)
+			t.Errorf("stream[%d] = %+v, want slug %q path %q branch %q", i, stream, w.slug, w.path, w.branch)
+		}
+		if len(stream.Platforms) != len(w.platforms) {
+			t.Errorf("%s platforms = %v, want %v", w.slug, stream.Platforms, w.platforms)
+		}
+		for platform, target := range w.platforms {
+			if got := stream.Platforms[platform]; got != target {
+				t.Errorf("%s %s target = %q, want %q", w.slug, platform, got, target)
+			}
+		}
+
+		dir := "pr-logs/directory"
+		if w.jobType == "periodic" {
+			dir = "logs"
+		}
+		if len(stream.Jobs) != len(w.platforms) {
+			t.Fatalf("%s jobs = %+v, want one per platform", w.slug, stream.Jobs)
+		}
+		for j, job := range stream.Jobs {
+			if wantURL := historyBase + "/" + dir + "/" + job.Name; job.HistoryURL != wantURL {
+				t.Errorf("%s job[%d] history_url = %q, want %q", w.slug, j, job.HistoryURL, wantURL)
+			}
+			if target := w.platforms[job.Platform]; target != job.Target {
+				t.Errorf("%s job[%d] platform/target = %q/%q, want target %q", w.slug, j, job.Platform, job.Target, target)
+			}
+			if job.Layout == "" {
+				t.Errorf("%s job[%d] has an empty layout", w.slug, j)
+			}
 		}
 	}
+
 	main := got.Streams[0]
 	if main.Label != "Main Presubmits" || main.Title != "Main Presubmits (main)" {
 		t.Errorf("main stream labels = %q / %q", main.Label, main.Title)
-	}
-	if got := main.Platforms["aws"]; got != "e2e-v2-aws" {
-		t.Errorf("main aws target = %q, want e2e-v2-aws", got)
 	}
 	if got := got.Streams[1].Platforms["kubevirt"]; got != "e2e-kubevirt-aws-ovn-csi" {
 		t.Errorf("5.2 kubevirt target = %q, want e2e-kubevirt-aws-ovn-csi", got)
 	}
 
-	wantJobs := map[string][]config.StreamJob{
-		"main-presubmits": {
-			{Name: "pull-ci-openshift-hypershift-main-e2e-v2-aws", Platform: "aws", Target: "e2e-v2-aws", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-aws"},
-			{Name: "pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed", Platform: "azure", Target: "e2e-v2-azure-self-managed", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed"},
-			{Name: "pull-ci-openshift-hypershift-main-e2e-v2-gke", Platform: "gcp", Target: "e2e-v2-gke", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-gke"},
-			{Name: "pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced", Platform: "kubevirt", Target: "e2e-kubevirt-aws-ovn-reduced", Layout: config.LayoutV1Dump, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced"},
-		},
-		"periodic-5.2": {
-			{Name: "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-aws", Platform: "aws", Target: "e2e-v2-aws", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-aws"},
-			{Name: "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-azure-self-managed", Platform: "azure", Target: "e2e-v2-azure-self-managed", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-azure-self-managed"},
-			{Name: "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-gke", Platform: "gcp", Target: "e2e-v2-gke", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-gke"},
-			{Name: "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-kubevirt-aws-ovn-csi", Platform: "kubevirt", Target: "e2e-kubevirt-aws-ovn-csi", Layout: config.LayoutV1Dump, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-kubevirt-aws-ovn-csi"},
-		},
-	}
-	for _, stream := range got.Streams {
-		want, ok := wantJobs[stream.Slug]
-		if !ok {
-			continue
-		}
-		if len(stream.Jobs) != len(want) {
-			t.Fatalf("%s jobs = %+v, want %d entries", stream.Slug, stream.Jobs, len(want))
-		}
-		for i, job := range stream.Jobs {
-			w := want[i]
-			if job.Name != w.Name || job.Platform != w.Platform || job.Target != w.Target ||
-				job.Layout != w.Layout || job.HistoryURL != w.HistoryURL {
-				t.Errorf("%s job[%d] = %+v, want %+v", stream.Slug, i, job, w)
+	// The retired 4.x streams carry three platforms each and never advertise GCP.
+	for _, slug := range []string{"periodic-4.22", "periodic-4.21", "periodic-4.20"} {
+		stream := got.Streams[0]
+		for _, candidate := range got.Streams {
+			if candidate.Slug == slug {
+				stream = candidate
+				break
 			}
+		}
+		if stream.Slug != slug {
+			t.Fatalf("missing stream %q", slug)
+		}
+		if len(stream.Jobs) != 3 {
+			t.Errorf("%s jobs = %+v, want 3", slug, stream.Jobs)
+		}
+		if _, ok := stream.Platforms["gcp"]; ok {
+			t.Errorf("%s platforms = %v, must not include gcp", slug, stream.Platforms)
 		}
 	}
 }
@@ -897,7 +941,7 @@ func TestStreamFilterForwardedAcrossEndpoints(t *testing.T) {
 func TestStreamRoutes(t *testing.T) {
 	h := newTestServer(t, &fakeStore{})
 
-	for _, target := range []string{"/presubmits/main", "/periodics/5.2", "/periodics/5.1"} {
+	for _, target := range []string{"/presubmits/main", "/periodics/5.2", "/periodics/5.1", "/periodics/5.0", "/periodics/4.22", "/periodics/4.21", "/periodics/4.20"} {
 		t.Run(target, func(t *testing.T) {
 			rec := doRequest(t, h, http.MethodGet, target)
 			if rec.Code != http.StatusOK {

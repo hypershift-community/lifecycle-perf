@@ -1089,28 +1089,52 @@
       periodic: 'e2e-kubevirt-aws-ovn-csi'
     };
 
-    function streamPlatforms(kubevirtJob) {
-      return {
-        aws: 'e2e-v2-aws',
-        azure: 'e2e-v2-azure-self-managed',
-        gcp: 'e2e-v2-gke',
-        kubevirt: kubevirtJob
-      };
-    }
+    // MAIN_PRESUBMIT_SPECS and PERIODIC_STREAM_SPECS mirror the backend's
+    // job table so the Source Jobs strip and Platform dropdown paint exactly
+    // before /api/v1/streams resolves. A spec is [platform, target, layout].
+    const MAIN_PRESUBMIT_SPECS = [
+      ['aws', 'e2e-v2-aws', 'v2'],
+      ['azure', 'e2e-v2-azure-self-managed', 'v2'],
+      ['gcp', 'e2e-v2-gke', 'v2'],
+      ['kubevirt', KUBEVIRT_JOB.presubmit, 'v1-dump']
+    ];
+    const V2_PERIODIC_SPECS = [
+      ['aws', 'e2e-v2-aws', 'v2'],
+      ['azure', 'e2e-v2-azure-self-managed', 'v2'],
+      ['gcp', 'e2e-v2-gke', 'v2'],
+      ['kubevirt', KUBEVIRT_JOB.periodic, 'v1-dump']
+    ];
+    // 4.22/4.21/4.20 dropped the GCP periodic; Azure runs e2e-aks on the
+    // legacy layout, and 4.21/4.20 also moved AWS to e2e-aws-ovn.
+    const PERIODIC_STREAM_SPECS = {
+      '5.2': V2_PERIODIC_SPECS,
+      '5.1': V2_PERIODIC_SPECS,
+      '5.0': V2_PERIODIC_SPECS,
+      '4.22': [
+        ['aws', 'e2e-v2-aws', 'v2'],
+        ['azure', 'e2e-aks', 'v1-e2e'],
+        ['kubevirt', KUBEVIRT_JOB.periodic, 'v1-dump']
+      ],
+      '4.21': [
+        ['aws', 'e2e-aws-ovn', 'v1-e2e'],
+        ['azure', 'e2e-aks', 'v1-e2e'],
+        ['kubevirt', KUBEVIRT_JOB.periodic, 'v1-dump']
+      ],
+      '4.20': [
+        ['aws', 'e2e-aws-ovn', 'v1-e2e'],
+        ['azure', 'e2e-aks', 'v1-e2e'],
+        ['kubevirt', KUBEVIRT_JOB.periodic, 'v1-dump']
+      ]
+    };
+    const PERIODIC_STREAM_ORDER = ['5.2', '5.1', '5.0', '4.22', '4.21', '4.20'];
 
-    // streamJobs mirrors the backend's Stream.Jobs so the Source Jobs strip
-    // paints immediately, then upgrades from /api/v1/streams in place.
-    function streamJobs(jobType, branch) {
+    // streamJobs projects a compact spec list onto Stream.Jobs entries for one
+    // job type + branch, including the Prow history URL for each job.
+    function streamJobs(jobType, branch, specs) {
       const periodic = jobType === 'periodic';
       const prefix = periodic
         ? `periodic-ci-openshift-hypershift-${branch}-periodics-`
         : `pull-ci-openshift-hypershift-${branch}-`;
-      const specs = [
-        ['aws', 'e2e-v2-aws', 'v2'],
-        ['azure', 'e2e-v2-azure-self-managed', 'v2'],
-        ['gcp', 'e2e-v2-gke', 'v2'],
-        ['kubevirt', periodic ? KUBEVIRT_JOB.periodic : KUBEVIRT_JOB.presubmit, 'v1-dump']
-      ];
       const dir = periodic ? 'logs' : 'pr-logs/directory';
       return specs.map(([platform, target, layout]) => {
         const name = prefix + target;
@@ -1124,19 +1148,30 @@
       });
     }
 
+    // platformsFromJobs folds a stream's jobs into its platform -> target map.
+    function platformsFromJobs(jobs) {
+      const platforms = {};
+      for (const job of jobs) platforms[job.platform] = job.target;
+      return platforms;
+    }
+
     function periodicStream(version) {
+      const branch = `release-${version}`;
+      const jobs = streamJobs('periodic', branch, PERIODIC_STREAM_SPECS[version] || V2_PERIODIC_SPECS);
       return {
         slug: `periodic-${version}`,
         path: `/periodics/${version}`,
         label: `OCP ${version} Periodics`,
-        title: `OCP ${version} Periodics (release-${version})`,
+        title: `OCP ${version} Periodics (${branch})`,
         job_type: 'periodic',
-        branch: `release-${version}`,
+        branch,
         version,
-        platforms: streamPlatforms(KUBEVIRT_JOB.periodic),
-        jobs: streamJobs('periodic', `release-${version}`)
+        platforms: platformsFromJobs(jobs),
+        jobs
       };
     }
+
+    const MAIN_PRESUBMIT_JOBS = streamJobs('presubmit', 'main', MAIN_PRESUBMIT_SPECS);
 
     const MAIN_STREAM = {
       slug: 'main-presubmits',
@@ -1145,11 +1180,11 @@
       title: 'Main Presubmits (main)',
       job_type: 'presubmit',
       branch: 'main',
-      platforms: streamPlatforms(KUBEVIRT_JOB.presubmit),
-      jobs: streamJobs('presubmit', 'main')
+      platforms: platformsFromJobs(MAIN_PRESUBMIT_JOBS),
+      jobs: MAIN_PRESUBMIT_JOBS
     };
 
-    const DEFAULT_STREAMS = [MAIN_STREAM, periodicStream('5.2'), periodicStream('5.1')];
+    const DEFAULT_STREAMS = [MAIN_STREAM, ...PERIODIC_STREAM_ORDER.map((version) => periodicStream(version))];
 
     function normalizePath(pathname) {
       const trimmed = String(pathname || '/').replace(/\/+$/, '');
@@ -1188,13 +1223,19 @@
       const sel = $('platformSel');
       if (!sel) return;
       const selected = sel.value;
-      for (const opt of sel.options) {
-        if (opt.value === 'all' || !platforms[opt.value]) continue;
-        const style = PLATFORM_STYLE[opt.value];
-        const name = style ? style.label : opt.value.toUpperCase();
-        opt.textContent = `${name} (${platforms[opt.value]})`;
+      // Rebuild from the active stream so 3-platform streams never show a dead
+      // GCP option, keeping the current selection only when it still exists.
+      sel.innerHTML = '<option value="all">All Platforms</option>';
+      for (const key of Object.keys(platforms).sort(comparePlatforms)) {
+        const style = PLATFORM_STYLE[key];
+        const name = style ? style.label : String(key).toUpperCase();
+        const option = document.createElement('option');
+        option.value = key;
+        option.textContent = `${name} (${platforms[key]})`;
+        sel.appendChild(option);
       }
-      sel.value = selected;
+      const keep = selected === 'all' || Object.prototype.hasOwnProperty.call(platforms, selected);
+      sel.value = keep ? selected : 'all';
     }
 
     // renderSourceJobs paints the compact strip of Prow CI jobs feeding the
