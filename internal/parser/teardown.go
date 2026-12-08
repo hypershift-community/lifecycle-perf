@@ -142,7 +142,7 @@ func ParseDestroyGuestsLog(platform string, raw []byte) []TeardownTiming {
 			if name != "" {
 				ensureTeardownState(states, name).recordInfraStart(ts)
 			}
-		case isAzureInfraStartMessage(entry.Msg) && p != "aws":
+		case isAzureInfraStartMessage(entry.Msg) && (p == "azure" || p == ""):
 			if rg := azureResourceGroup(entry); rg != "" {
 				azureEvents = append(azureEvents, azureInfraEvent{ts: ts, rg: rg})
 			}

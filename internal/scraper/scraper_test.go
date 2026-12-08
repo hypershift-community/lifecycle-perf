@@ -362,6 +362,11 @@ func (f *fakeRunStore) snapshot() (map[string]store.RunRecord, map[string][]pars
 	return runs, clusters
 }
 
+func (f *fakeRunStore) snapshotClusters() map[string][]parser.ClusterTiming {
+	_, clusters := f.snapshot()
+	return clusters
+}
+
 func (f *fakeRunStore) hasBuildSnapshot() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -440,6 +445,10 @@ func addBuildArtifacts(src *fakeArtifactSource, prefix, target string, variants 
 }
 
 func hostedClusterYAML(name string) []byte {
+	return hostedClusterYAMLPlatform(name, "Azure")
+}
+
+func hostedClusterYAMLPlatform(name, platform string) []byte {
 	return []byte(fmt.Sprintf(`
 metadata:
   name: %s
@@ -448,7 +457,7 @@ metadata:
 spec:
   controllerAvailabilityPolicy: SingleReplica
   platform:
-    type: Azure
+    type: %s
 status:
   conditions:
   - type: InfrastructureReady
@@ -469,7 +478,7 @@ status:
       startedTime: "2026-12-02T15:24:32Z"
       completionTime: "2026-12-02T15:34:02Z"
       version: "5.2.0"
-`, name))
+`, name, platform))
 }
 
 func nodePoolYAML(name string) []byte {
@@ -1148,11 +1157,16 @@ func assertPromObservations(t *testing.T, obs []promdump.Observation) {
 // pod directory. Only objects in podYAMLs are recorded; callers pick which pods
 // exist so filtering can be exercised.
 func addPodArtifacts(src *fakeArtifactSource, prefix, target, dumpDir, clusterName string, podYAMLs map[string]string) {
-	base := dumpBaseFor(prefix, target)
 	if !strings.HasSuffix(dumpDir, "/") {
 		dumpDir += "/"
 	}
-	podPrefix := base + dumpDir + "namespaces/clusters-" + clusterName + "/core/pods/"
+	addPodArtifactsIn(src, dumpBaseFor(prefix, target)+dumpDir, clusterName, podYAMLs)
+}
+
+// addPodArtifactsIn registers control-plane pod YAMLs directly inside a dump
+// directory that already ends in "/".
+func addPodArtifactsIn(src *fakeArtifactSource, dumpDir, clusterName string, podYAMLs map[string]string) {
+	podPrefix := dumpDir + "namespaces/clusters-" + clusterName + "/core/pods/"
 	for name, raw := range podYAMLs {
 		obj := podPrefix + name + ".yaml"
 		src.objects[podPrefix] = append(src.objects[podPrefix], obj)
@@ -1809,5 +1823,247 @@ func TestScrapeJobsSkipsHeartbeatWhenHeartbeatWriteFails(t *testing.T) {
 	// A heartbeat write failure must not fail the scrape itself.
 	if _, err := New(src, st, testConfig(), testLogger()).ScrapeJobs(context.Background(), []config.JobConfig{testJob}); err != nil {
 		t.Fatalf("ScrapeJobs returned error on heartbeat write failure: %v", err)
+	}
+}
+
+var testKubeVirtJob = config.JobConfig{
+	Name:     "pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced",
+	Platform: "kubevirt",
+	Target:   "e2e-kubevirt-aws-ovn-reduced",
+	JobType:  "presubmit",
+	Branch:   "main",
+	Layout:   config.LayoutV1Dump,
+}
+
+// v1DumpBaseFor mirrors the real kubevirt hypershift-dump layout.
+func v1DumpBaseFor(prefix, target string) string {
+	return fmt.Sprintf("%s/artifacts/%s/hypershift-dump/artifacts/", prefix, target)
+}
+
+// addV1DumpArtifacts registers a hypershift-dump build whose HostedCluster and
+// NodePools live directly under the dump namespace, matching real kubevirt
+// artifacts where the cluster name is an opaque 20-char hash.
+func addV1DumpArtifacts(src *fakeArtifactSource, prefix, target string, hcs []string, platform string, npForHC map[string]string) {
+	dumpDir := v1DumpBaseFor(prefix, target)
+	resPrefix := dumpDir + "namespaces/clusters/hypershift.openshift.io/"
+	for _, hc := range hcs {
+		hcObj := resPrefix + "hostedclusters/" + hc + ".yaml"
+		src.objects[resPrefix] = append(src.objects[resPrefix], hcObj)
+		src.objectData[hcObj] = hostedClusterYAMLPlatform(hc, platform)
+
+		npName := npForHC[hc]
+		npObj := resPrefix + "nodepools/" + npName + ".yaml"
+		src.objects[resPrefix] = append(src.objects[resPrefix], npObj)
+		src.objectData[npObj] = nodePoolOwnerYAML(npName, hc)
+	}
+}
+
+// nodePoolOwnerYAML is a NodePool whose spec.clusterName names its owning
+// HostedCluster, so multi-cluster dumps can be attributed correctly.
+func nodePoolOwnerYAML(name, clusterName string) []byte {
+	return []byte(fmt.Sprintf(`
+metadata:
+  name: %s
+  namespace: clusters
+  creationTimestamp: "2026-12-02T15:24:28Z"
+spec:
+  clusterName: %s
+  replicas: 2
+status:
+  conditions:
+  - type: Ready
+    status: "True"
+    lastTransitionTime: "2026-12-02T15:34:21Z"
+`, name, clusterName))
+}
+
+func TestScrapeJobKubeVirtV1DumpLayout(t *testing.T) {
+	const buildID = "build-kubevirt"
+	const clusterName = "936867c5e1a429184fd5"
+	const nodepoolName = clusterName + "-np"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuildForJob(testKubeVirtJob, buildID)}
+	prefix := gcsPrefixForJob(testKubeVirtJob, buildID)
+	addV1DumpArtifacts(src, prefix, testKubeVirtJob.Target, []string{clusterName}, "KubeVirt",
+		map[string]string{clusterName: nodepoolName})
+	addPodArtifactsIn(src, v1DumpBaseFor(prefix, testKubeVirtJob.Target), clusterName, map[string]string{
+		"kube-apiserver-abc": podYAML("kube-apiserver-abc"),
+		"etcd-0":             podYAML("etcd-0"),
+	})
+	// v1-dump builds write teardown under destroy/, not destroy-guests/.
+	src.objectData[fmt.Sprintf("%s/artifacts/%s/destroy/build-log.txt", prefix, testKubeVirtJob.Target)] = []byte(strings.Join([]string{
+		`{"ts":"2026-12-02T16:00:00Z","msg":"Deleting hosted cluster","namespace":"clusters","name":"` + clusterName + `"}`,
+		`{"ts":"2026-12-02T16:05:00Z","msg":"Destroying infrastructure","namespace":"clusters","name":"` + clusterName + `"}`,
+		`{"ts":"2026-12-02T16:10:00Z","msg":"Successfully destroyed cluster and infrastructure","namespace":"clusters","name":"` + clusterName + `"}`,
+	}, "\n"))
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testKubeVirtJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Failed != 0 || stats.Clusters != 1 {
+		t.Errorf("stats = %+v, want Scraped=1 Failed=0 Clusters=1", stats)
+	}
+	if stats.PodTimings != 2 {
+		t.Errorf("PodTimings = %d, want 2", stats.PodTimings)
+	}
+	if stats.Teardowns != 1 {
+		t.Errorf("Teardowns = %d, want 1", stats.Teardowns)
+	}
+	if calls := src.prefixCallsSnapshot(); len(calls) != 0 {
+		// v1-dump builds must not be discovered through the v2 dump/ prefix.
+		t.Errorf("ListPrefixes calls = %v, want none for a v1-dump job", calls)
+	}
+
+	runs, clustersByBuild := st.snapshot()
+	rec, ok := runs[buildID]
+	if !ok {
+		t.Fatalf("no run saved for build %s", buildID)
+	}
+	if rec.Platform != "kubevirt" || rec.ClusterCount != 1 {
+		t.Errorf("run platform/count = %q/%d, want kubevirt/1", rec.Platform, rec.ClusterCount)
+	}
+
+	clusters := clustersByBuild[buildID]
+	if len(clusters) != 1 {
+		t.Fatalf("saved %d clusters, want 1", len(clusters))
+	}
+	ct := clusters[0]
+	if ct.Variant != "default" {
+		t.Errorf("cluster Variant = %q, want default", ct.Variant)
+	}
+	if ct.ClusterName != clusterName {
+		t.Errorf("cluster ClusterName = %q, want %q", ct.ClusterName, clusterName)
+	}
+	if ct.Platform != "kubevirt" {
+		t.Errorf("cluster Platform = %q, want kubevirt", ct.Platform)
+	}
+	requireFloatPtr(t, "cluster.NodePoolReadySec", ct.NodePoolReadySec, 593)
+
+	savedPods := st.podTimingsSnapshot()
+	if len(savedPods) != 1 {
+		t.Fatalf("SavePodTimings calls = %d, want 1", len(savedPods))
+	}
+	if savedPods[0].variant != "default" || savedPods[0].clusterName != clusterName {
+		t.Errorf("pod timings identity = variant %q cluster %q, want default/%s",
+			savedPods[0].variant, savedPods[0].clusterName, clusterName)
+	}
+	if savedPods[0].platform != "kubevirt" {
+		t.Errorf("pod timings platform = %q, want kubevirt", savedPods[0].platform)
+	}
+
+	teardowns := st.teardownsSnapshot()[buildID]
+	if len(teardowns) != 1 {
+		t.Fatalf("saved %d teardowns, want 1", len(teardowns))
+	}
+	if teardowns[0].Variant != "default" {
+		t.Errorf("teardown Variant = %q, want default", teardowns[0].Variant)
+	}
+	if teardowns[0].ClusterName != clusterName || teardowns[0].Platform != "kubevirt" {
+		t.Errorf("teardown identity = %q/%q, want %s/kubevirt", teardowns[0].ClusterName, teardowns[0].Platform, clusterName)
+	}
+	requireFloatPtr(t, "teardown.TotalDestroySec", teardowns[0].TotalDestroySec, 600)
+}
+
+func TestScrapeJobV1DumpMatchesNodePoolsToClusters(t *testing.T) {
+	const buildID = "build-kubevirt-multi"
+	first, second := "936867c5e1a429184fd5", "0123456789abcdef0123"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuildForJob(testKubeVirtJob, buildID)}
+	prefix := gcsPrefixForJob(testKubeVirtJob, buildID)
+	addV1DumpArtifacts(src, prefix, testKubeVirtJob.Target, []string{first, second}, "KubeVirt", map[string]string{
+		first:  first + "-np",
+		second: second + "-np",
+	})
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testKubeVirtJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Clusters != 2 {
+		t.Fatalf("Clusters = %d, want 2", stats.Clusters)
+	}
+	for _, ct := range st.snapshotClusters()[buildID] {
+		if ct.Variant != "default" {
+			t.Errorf("cluster %s Variant = %q, want default", ct.ClusterName, ct.Variant)
+		}
+		if ct.NodePoolReadySec == nil {
+			t.Errorf("cluster %s has no NodePoolReadySec; its NodePool was not matched", ct.ClusterName)
+		}
+	}
+}
+
+func TestScrapeJobV1DumpMissingDumpDirectory(t *testing.T) {
+	const buildID = "build-kubevirt-no-dump"
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuildForJob(testKubeVirtJob, buildID)}
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), testKubeVirtJob)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error for a missing v1 dump: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Clusters != 0 || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Scraped=1 Clusters=0 Failed=0", stats)
+	}
+}
+
+func TestScrapeJobGCPV2LayoutDefaultsFromEmptyLayout(t *testing.T) {
+	const buildID = "build-gke"
+
+	job := config.JobConfig{
+		Name:     "pull-ci-openshift-hypershift-main-e2e-v2-gke",
+		Platform: "gcp",
+		Target:   "e2e-v2-gke",
+		JobType:  "presubmit",
+		Branch:   "main",
+		// Layout intentionally empty: it must default to v2.
+	}
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuildForJob(job, buildID)}
+	base := dumpBaseFor(gcsPrefixForJob(job, buildID), job.Target)
+	src.prefixes[base] = []string{base + "public-114c483186/"}
+	resPrefix := base + "public-114c483186/namespaces/clusters/hypershift.openshift.io/"
+	hcObj := resPrefix + "clusters/hostedclusters/hypershift.openshift.io/public-a9258745dd.yaml"
+	npObj := resPrefix + "clusters/nodepools/hypershift.openshift.io/public-a9258745dd.yaml"
+	src.objects[resPrefix] = []string{hcObj, npObj}
+	src.objectData[hcObj] = hostedClusterYAMLPlatform("public-a9258745dd", "GCP")
+	src.objectData[npObj] = nodePoolYAML("public-a9258745dd")
+	addPodArtifactsIn(src, base+"public-114c483186/", "public-a9258745dd", map[string]string{
+		"kube-apiserver-abc": podYAML("kube-apiserver-abc"),
+	})
+	// v2 builds read teardown from destroy-guests/.
+	src.objectData[destroyGuestsLogPath(gcsPrefixForJob(job, buildID), job.Target)] = []byte(strings.Join([]string{
+		`{"ts":"2026-12-02T16:00:00Z","msg":"Deleting hosted cluster","namespace":"clusters","name":"public-a9258745dd"}`,
+		`{"ts":"2026-12-02T16:10:00Z","msg":"Successfully destroyed cluster and infrastructure","namespace":"clusters","name":"public-a9258745dd"}`,
+	}, "\n"))
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), job)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Clusters != 1 || stats.PodTimings != 1 || stats.Teardowns != 1 {
+		t.Errorf("stats = %+v, want Scraped=1 Clusters=1 PodTimings=1 Teardowns=1", stats)
+	}
+
+	clusters := st.snapshotClusters()[buildID]
+	if len(clusters) != 1 {
+		t.Fatalf("saved %d clusters, want 1", len(clusters))
+	}
+	if clusters[0].Variant != "public" || clusters[0].Platform != "gcp" {
+		t.Errorf("cluster variant/platform = %q/%q, want public/gcp", clusters[0].Variant, clusters[0].Platform)
+	}
+	if pods := st.podTimingsSnapshot(); len(pods) != 1 || pods[0].variant != "public" {
+		t.Errorf("pod timings = %+v, want one set under variant public", pods)
+	}
+	if td := st.teardownsSnapshot()[buildID]; len(td) != 1 || td[0].Variant != "public" {
+		t.Errorf("teardowns = %+v, want one under variant public", td)
 	}
 }

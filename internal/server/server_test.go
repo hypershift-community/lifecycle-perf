@@ -735,6 +735,9 @@ func TestIndexHTMLGlossaryWiring(t *testing.T) {
 	for _, want := range []string{
 		`id="glossaryBtn"`, `id="glossaryModal"`, `id="infoPopover"`, "DEFAULT_PAGE_SIZE = 10",
 		`id="promMetricsPanel"`, "/api/v1/prommetrics",
+		`<option value="gcp">GCP (e2e-v2-gke)</option>`, `<option value="kubevirt">KubeVirt</option>`,
+		`.badge-gcp`, `.badge-kubevirt`,
+		`const PLATFORM_ORDER = ['aws', 'azure', 'gcp', 'kubevirt']`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("index page is missing %q", want)

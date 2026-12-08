@@ -16,6 +16,8 @@
       --muted: #8b9bb0;
       --aws: #ff9900;
       --azure: #38bdf8;
+      --gcp: #34d399;
+      --kubevirt: #a78bfa;
       --ok: #22c55e;
       --fail: #ef4444;
       --accent: #6366f1;
@@ -108,6 +110,8 @@
     }
     .badge-aws { background: rgba(255,153,0,0.16); color: var(--aws); }
     .badge-azure { background: rgba(56,189,248,0.16); color: var(--azure); }
+    .badge-gcp { background: rgba(52,211,153,0.16); color: var(--gcp); }
+    .badge-kubevirt { background: rgba(167,139,250,0.16); color: var(--kubevirt); }
     .badge-ok { background: rgba(34,197,94,0.16); color: var(--ok); }
     .badge-fail { background: rgba(239,68,68,0.16); color: var(--fail); }
     .grid-2 {
@@ -470,7 +474,7 @@
   <header>
     <div>
       <h1>HyperShift Lifecycle Performance</h1>
-      <div class="sub">CNTRLPLANE-4310 PoC · v2 AWS &amp; Self-Managed Azure Presubmits (main) · <span id="lastScraped">loading...</span> · active span: <span id="dateSpan">—</span> · <span class="freshness-group"><span class="freshness" id="freshness">freshness unknown</span><button type="button" class="info-icon" data-glossary="freshness" aria-label="Explain data freshness">i</button></span></div>
+      <div class="sub">CNTRLPLANE-4310 PoC · v2 AWS, Azure, GCP &amp; KubeVirt Presubmits (main) · <span id="lastScraped">loading...</span> · active span: <span id="dateSpan">—</span> · <span class="freshness-group"><span class="freshness" id="freshness">freshness unknown</span><button type="button" class="info-icon" data-glossary="freshness" aria-label="Explain data freshness">i</button></span></div>
     </div>
     <div class="header-links">
       <button class="btn" id="glossaryBtn" type="button" onclick="openGlossary()" aria-haspopup="dialog">? Glossary</button>
@@ -494,9 +498,11 @@
       <div class="field">
         <label for="platformSel">Platform</label>
         <select id="platformSel">
-          <option value="all">All (AWS + Azure)</option>
+          <option value="all">All Platforms</option>
           <option value="aws">AWS (e2e-v2-aws)</option>
           <option value="azure">Azure Self-Managed</option>
+          <option value="gcp">GCP (e2e-v2-gke)</option>
+          <option value="kubevirt">KubeVirt</option>
         </select>
       </div>
       <div class="field">
@@ -654,7 +660,7 @@
             <h2 id="phaseTitle">Lifecycle Phase Waterfall (Control Plane vs Data Plane)</h2>
             <button type="button" class="info-icon" data-glossary="phase_waterfall" aria-label="Explain lifecycle phase waterfall">i</button>
           </div>
-          <div class="hint">Per-cluster phase durations in lifecycle order — control-plane phases in platform colors, data-plane phases in teal (AWS) / violet (Azure)</div>
+          <div class="hint">Per-cluster phase durations in lifecycle order — control-plane phases in platform colors, data-plane phases in contrasting shades</div>
         </div>
         <span class="pill" id="phasePill" hidden></span>
       </div>
@@ -689,7 +695,7 @@
             <h2 id="podTitle">Control-Plane Pod Startup Breakdown</h2>
             <button type="button" class="info-icon" data-glossary="pod_startup" aria-label="Explain control-plane pod startup">i</button>
           </div>
-          <div class="hint">AWS vs Azure p50 per control-plane component — toggle the metric to compare either side by side</div>
+          <div class="hint">p50 per control-plane component across AWS, Azure, GCP &amp; KubeVirt — toggle the metric to compare platforms side by side</div>
         </div>
         <div class="seg-toggle" id="podMetricToggle" role="group" aria-label="Pod chart metric">
           <button class="seg-btn is-active" data-metric="since_creation" aria-pressed="true" onclick="setPodMetric('since_creation')">Since HC Create</button>
@@ -1067,13 +1073,40 @@
       drawPagedTable(key);
     }
 
-    // Shared platform styling so the waterfall, pod, and teardown charts all
-    // use the same AWS orange / Azure blue as the trend chart.
+    // Single source of truth for platform styling so the waterfall, pod,
+    // teardown, trend, and daily-outcome charts all agree on each platform's
+    // label and colour family (AWS orange, Azure blue, GCP green, KubeVirt purple).
     const PLATFORM_STYLE = {
-      aws: { label: 'AWS', color: 'rgba(255,153,0,0.82)', solid: 'rgba(255,153,0,0.85)', faint: 'rgba(255,153,0,0.38)' },
-      azure: { label: 'Azure', color: 'rgba(56,189,248,0.82)', solid: 'rgba(56,189,248,0.85)', faint: 'rgba(56,189,248,0.38)' }
+      aws: {
+        label: 'AWS', color: 'rgba(255,153,0,0.82)', solid: 'rgba(255,153,0,0.85)', faint: 'rgba(255,153,0,0.38)',
+        hex: '#ff9900', band: 'rgba(255,153,0,0.14)', p95: 'rgba(255,153,0,0.6)', scatter: 'rgba(255,153,0,0.45)'
+      },
+      azure: {
+        label: 'Azure', color: 'rgba(56,189,248,0.82)', solid: 'rgba(56,189,248,0.85)', faint: 'rgba(56,189,248,0.38)',
+        hex: '#38bdf8', band: 'rgba(56,189,248,0.14)', p95: 'rgba(56,189,248,0.6)', scatter: 'rgba(56,189,248,0.45)'
+      },
+      gcp: {
+        label: 'GCP', color: 'rgba(52,211,153,0.82)', solid: 'rgba(52,211,153,0.85)', faint: 'rgba(52,211,153,0.38)',
+        hex: '#34d399', band: 'rgba(52,211,153,0.14)', p95: 'rgba(52,211,153,0.6)', scatter: 'rgba(52,211,153,0.45)'
+      },
+      kubevirt: {
+        label: 'KubeVirt', color: 'rgba(167,139,250,0.82)', solid: 'rgba(167,139,250,0.85)', faint: 'rgba(167,139,250,0.38)',
+        hex: '#a78bfa', band: 'rgba(167,139,250,0.14)', p95: 'rgba(167,139,250,0.6)', scatter: 'rgba(167,139,250,0.45)'
+      }
     };
-    const PLATFORM_ORDER = ['aws', 'azure'];
+    const PLATFORM_ORDER = ['aws', 'azure', 'gcp', 'kubevirt'];
+
+    // normalizePlatform buckets any API platform string under its real,
+    // lower-cased key so GCP and KubeVirt are never silently folded into AWS.
+    function normalizePlatform(platform) {
+      const key = String(platform === null || platform === undefined ? '' : platform).toLowerCase();
+      return key || 'unknown';
+    }
+
+    function platformBadgeClass(platform) {
+      const key = normalizePlatform(platform);
+      return Object.prototype.hasOwnProperty.call(PLATFORM_STYLE, key) ? `badge-${key}` : 'badge-muted';
+    }
 
     function platformSortKey(platform) {
       const idx = PLATFORM_ORDER.indexOf(String(platform));
@@ -1086,6 +1119,12 @@
 
     function platformChartLabel(platform) {
       return PLATFORM_STYLE[platform] ? PLATFORM_STYLE[platform].label : String(platform).toUpperCase();
+    }
+
+    function platformFilterLabel(platform) {
+      const key = platform !== undefined ? platform : $('platformSel').value;
+      if (key === 'all') return 'All platforms';
+      return platformChartLabel(key);
     }
 
     function platformChartColor(platform, variant) {
@@ -1286,9 +1325,7 @@
     }
 
     function platformLabel(platform) {
-      if (platform === 'aws') return 'AWS';
-      if (platform === 'azure') return 'Azure';
-      return 'All platforms';
+      return platformFilterLabel(platform);
     }
 
     function variantLabel() {
@@ -1492,7 +1529,7 @@
         </div>`
       ];
       for (const ps of (summary.platform_summary || [])) {
-        const cls = ps.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+        const cls = platformBadgeClass(ps.platform);
         const activeMilestone = ps.selected_milestone || $('milestoneSel').value || 'InitialVersionRollout';
         const hasSelected = Boolean(ps.selected_milestone);
         const p50 = hasSelected ? ps.p50_selected_sec : ps.p50_initial_version_sec;
@@ -1536,7 +1573,7 @@
       }
       const lines = platforms.map(ps => {
         const noClusters = ps.no_clusters ? ` · ${ps.no_clusters} no-clusters` : '';
-        return `<div class="kpi-line"><span class="badge ${ps.platform === 'aws' ? 'badge-aws' : 'badge-azure'}">${escapeHtml(String(ps.platform).toUpperCase())}</span> <strong>${fmtPct(ps.pass_rate_pct)}</strong> (${ps.success}/${ps.total}) · excl. aborted ${fmtPct(ps.pass_rate_excl_aborted_pct)}${noClusters}</div>`;
+        return `<div class="kpi-line"><span class="badge ${platformBadgeClass(ps.platform)}">${escapeHtml(String(ps.platform).toUpperCase())}</span> <strong>${fmtPct(ps.pass_rate_pct)}</strong> (${ps.success}/${ps.total}) · excl. aborted ${fmtPct(ps.pass_rate_excl_aborted_pct)}${noClusters}</div>`;
       }).join('');
       const headline = platforms.length
         ? platforms.map(ps => `${platformChartLabel(ps.platform)} ${fmtPct(ps.pass_rate_pct, 0)}`).join(' · ')
@@ -1565,7 +1602,7 @@
       const threshold = `&gt; ${fmtMinShort(isNum(slowMode.threshold_sec) ? slowMode.threshold_sec : 1500)}`;
       const headline = platforms.map(ps => `${platformChartLabel(ps.platform)} ${fmtPct(ps.slow_pct)}`).join(' · ');
       const lines = platforms.map(ps => {
-        const pcls = ps.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+        const pcls = platformBadgeClass(ps.platform);
         return `<div class="kpi-line"><span class="badge ${pcls}">${escapeHtml(platformChartLabel(ps.platform).toUpperCase())}</span> <strong>${ps.slow_count}/${ps.total}</strong> clusters slow · p50 ${fmtSec(ps.p50_sec)} · p95 ${fmtSec(ps.p95_sec)}</div>`;
       }).join('');
       return `
@@ -1816,11 +1853,12 @@
         }
       }
 
-      const byPlatform = { aws: [], azure: [] };
+      const byPlatform = {};
       for (const pt of points) {
-        const key = pt.platform === 'azure' ? 'azure' : 'aws';
+        const key = normalizePlatform(pt.platform);
         const y = +(Number(pt.duration_seconds) / 60).toFixed(2);
         if (trendScale === 'log' && !(y > 0)) continue;
+        if (!byPlatform[key]) byPlatform[key] = [];
         byPlatform[key].push({
           x: new Date(pt.started_at),
           y,
@@ -1833,11 +1871,12 @@
       const dailySource = daily.length
         ? daily
         : buckets.map(b => ({ day: b.day, platform: b.platform, p50_sec: b.p50_sec }));
-      const dailyByPlatform = { aws: [], azure: [] };
+      const dailyByPlatform = {};
       for (const d of dailySource) {
-        const key = d.platform === 'azure' ? 'azure' : 'aws';
+        const key = normalizePlatform(d.platform);
         const day = trendDayKey(d.day);
         if (!day) continue;
+        if (!dailyByPlatform[key]) dailyByPlatform[key] = [];
         dailyByPlatform[key].push({
           day,
           p50: isNum(d.p50_sec) ? Number(d.p50_sec) / 60 : null,
@@ -1851,7 +1890,7 @@
       // Build the full calendar axis across both the daily rollups and the raw
       // points so trailing/leading days without data still show as breaks.
       const observedDays = [];
-      for (const key of ['aws', 'azure']) {
+      for (const key of Object.keys(dailyByPlatform)) {
         for (const d of dailyByPlatform[key]) observedDays.push(d.day);
       }
       for (const pt of points) {
@@ -1862,8 +1901,8 @@
       const calendar = calendarSpanDays(observedDays[0], observedDays[observedDays.length - 1]);
       const axisDays = calendar.length ? calendar : [...new Set(observedDays)];
 
-      const aligned = { aws: [], azure: [] };
-      for (const key of ['aws', 'azure']) {
+      const aligned = {};
+      for (const key of Object.keys(dailyByPlatform)) {
         const map = new Map(dailyByPlatform[key].map(d => [d.day, d]));
         aligned[key] = axisDays.map(day => {
           const hit = map.get(day);
@@ -1874,16 +1913,22 @@
       }
 
       const pick = (value) => (trendScale === 'log' ? trendPositive(value) : value);
-      const platformColor = { aws: '#ff9900', azure: '#38bdf8' };
-      const bandColor = { aws: 'rgba(255,153,0,0.14)', azure: 'rgba(56,189,248,0.14)' };
-      const p95Color = { aws: 'rgba(255,153,0,0.6)', azure: 'rgba(56,189,248,0.6)' };
-      const scatterColor = { aws: 'rgba(255,153,0,0.45)', azure: 'rgba(56,189,248,0.45)' };
+      const platformColor = (key) => platformChartColor(key, 'hex');
+      const bandColor = (key) => platformChartColor(key, 'band');
+      const p95Color = (key) => platformChartColor(key, 'p95');
+      const scatterColor = (key) => platformChartColor(key, 'scatter');
+
+      // Render only the platforms present in the payload, but order them by
+      // PLATFORM_ORDER so an empty platform never clutters the legend.
+      const trendPlatforms = [...new Set([...Object.keys(byPlatform), ...Object.keys(dailyByPlatform)])]
+        .sort(comparePlatforms);
 
       const datasets = [];
-      for (const key of ['aws', 'azure']) {
-        const rows = aligned[key];
+      for (const key of trendPlatforms) {
+        const rows = aligned[key] || [];
         const label = platformChartLabel(key);
         const hasDaily = rows.some(r => isNum(r.p50));
+        const platformPoints = byPlatform[key] || [];
 
         if (hasDaily && trendOverlay) {
           // p25 dataset carries no visible line; its only job is to be the fill
@@ -1904,8 +1949,8 @@
             type: 'line',
             label: `${label} IQR band (min)`,
             data: rows.map(r => ({ x: r.x, y: pick(r.p75) })),
-            borderColor: p95Color[key],
-            backgroundColor: bandColor[key],
+            borderColor: p95Color(key),
+            backgroundColor: bandColor(key),
             fill: '-1',
             borderWidth: 1,
             borderDash: [3, 3],
@@ -1917,8 +1962,8 @@
             type: 'line',
             label: `${label} Daily p95 (min)`,
             data: rows.map(r => ({ x: r.x, y: pick(r.p95) })),
-            borderColor: p95Color[key],
-            backgroundColor: p95Color[key],
+            borderColor: p95Color(key),
+            backgroundColor: p95Color(key),
             borderWidth: 1.5,
             borderDash: [6, 4],
             pointRadius: 0,
@@ -1932,8 +1977,8 @@
             type: 'line',
             label: `${label} Daily p50 (min)`,
             data: rows.map(r => ({ x: r.x, y: pick(r.p50), n: r.n })),
-            borderColor: platformColor[key],
-            backgroundColor: platformColor[key],
+            borderColor: platformColor(key),
+            backgroundColor: platformColor(key),
             tension: 0.2,
             borderWidth: 2.5,
             // Low-sample days render as tiny dots, high-sample days as fat ones,
@@ -1944,12 +1989,12 @@
           });
         }
 
-        if (byPlatform[key].length) {
+        if (platformPoints.length) {
           datasets.push({
             type: 'scatter',
             label: `${label} Clusters`,
-            data: byPlatform[key],
-            backgroundColor: scatterColor[key],
+            data: platformPoints,
+            backgroundColor: scatterColor(key),
             pointRadius: 4
           });
         }
@@ -2081,7 +2126,15 @@
 
     function outcomeColor(outcome, platform) {
       const style = OUTCOME_STYLE[outcome] || { color: 'rgba(139,155,176,ALPHA)' };
-      return style.color.replace('ALPHA', platform === 'azure' ? '0.45' : '0.85');
+      return style.color.replace('ALPHA', platformOutcomeAlpha(platform));
+    }
+
+    // Distinct outcome opacity per platform keeps the stacked daily bars legible
+    // when all four platforms are shown side by side (AWS 0.85 … KubeVirt 0.55).
+    const OUTCOME_ALPHAS = ['0.85', '0.45', '0.7', '0.55'];
+    function platformOutcomeAlpha(platform) {
+      const idx = PLATFORM_ORDER.indexOf(normalizePlatform(platform));
+      return idx === -1 ? '0.6' : OUTCOME_ALPHAS[idx % OUTCOME_ALPHAS.length];
     }
 
     function renderPassRate(passRate) {
@@ -2110,12 +2163,13 @@
       const days = [...new Set(daily.map(d => trendDayKey(d.day)).filter(Boolean))].sort();
       const platforms = [...new Set(daily
         .filter(d => OUTCOME_ORDER.some(o => isNum(d[o])))
-        .map(d => (d.platform === 'azure' ? 'azure' : 'aws')))];
+        .map(d => normalizePlatform(d.platform)))]
+        .sort(comparePlatforms);
       const lookup = new Map();
       for (const row of daily) {
         const day = trendDayKey(row.day);
         if (!day) continue;
-        lookup.set(`${day}\u0000${row.platform === 'azure' ? 'azure' : 'aws'}`, row);
+        lookup.set(`${day}\u0000${normalizePlatform(row.platform)}`, row);
       }
 
       // Side-by-side per platform: AWS days and Azure days stack independently
@@ -2255,7 +2309,7 @@
         const bucketKey = (start, end) => `${start}\u0000${end}`;
         const counts = new Map();
         for (const h of histogram) {
-          const key = `${bucketKey(Number(h.bucket_start_sec), Number(h.bucket_end_sec))}\u0000${h.platform === 'azure' ? 'azure' : 'aws'}`;
+          const key = `${bucketKey(Number(h.bucket_start_sec), Number(h.bucket_end_sec))}\u0000${normalizePlatform(h.platform)}`;
           counts.set(key, (counts.get(key) || 0) + (isNum(h.count) ? Number(h.count) : 0));
         }
         const labels = bounds.map(b => `${b.start}–${b.end}s`);
@@ -2307,7 +2361,7 @@
         pagerId: 'slowRunsPager',
         emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No runs with slow clusters in the selected window.</td></tr>',
         renderRow: (r) => {
-          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const pCls = platformBadgeClass(r.platform);
           const prCell = r.pr_number
             ? `<button class="link-btn" data-pr="${escapeHtml(r.pr_number)}" onclick="event.stopPropagation(); selectPR(Number(this.dataset.pr))">#${escapeHtml(r.pr_number)}</button>`
             : '—';
@@ -2341,6 +2395,14 @@
       azure: {
         control_plane: ['rgba(56,189,248,0.88)', 'rgba(56,189,248,0.7)', 'rgba(56,189,248,0.54)', 'rgba(56,189,248,0.4)'],
         data_plane: ['rgba(167,139,250,0.85)', 'rgba(167,139,250,0.65)', 'rgba(167,139,250,0.48)', 'rgba(167,139,250,0.34)']
+      },
+      gcp: {
+        control_plane: ['rgba(52,211,153,0.88)', 'rgba(52,211,153,0.7)', 'rgba(52,211,153,0.54)', 'rgba(52,211,153,0.4)'],
+        data_plane: ['rgba(163,230,53,0.85)', 'rgba(163,230,53,0.65)', 'rgba(163,230,53,0.48)', 'rgba(163,230,53,0.34)']
+      },
+      kubevirt: {
+        control_plane: ['rgba(167,139,250,0.88)', 'rgba(167,139,250,0.7)', 'rgba(167,139,250,0.54)', 'rgba(167,139,250,0.4)'],
+        data_plane: ['rgba(244,114,182,0.85)', 'rgba(244,114,182,0.65)', 'rgba(244,114,182,0.48)', 'rgba(244,114,182,0.34)']
       }
     };
 
@@ -2480,7 +2542,7 @@
         pagerId: 'phasePager',
         emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No lifecycle phase data matches the selected filters.</td></tr>',
         renderRow: (r) => {
-          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const pCls = platformBadgeClass(r.platform);
           const plane = r.plane === 'data_plane' ? 'data_plane' : 'control_plane';
           const planeCls = plane === 'data_plane' ? 'badge-ok' : 'badge-muted';
           return `
@@ -2509,6 +2571,7 @@
       const keyMilestones = [
         'InfrastructureReady', 'IgnitionEndpointAvailable', 'EtcdAvailable',
         'KubeAPIServerAvailable', 'AzureInternalLoadBalancerAvailable', 'AzurePrivateEndpointAvailable',
+        'GCPServiceAttachmentAvailable', 'GCPEndpointAvailable', 'GCPFirewallRulesReady',
         'ReachedIgnitionEndpoint', 'Available', 'ControlPlaneVersionCompleted',
         'DataPlaneConnectionAvailable', 'AllMachinesReady', 'AllNodesHealthy', 'Ready',
         'ClusterVersionAvailable', 'InitialVersionRollout'
@@ -2521,22 +2584,19 @@
         return ma - mb;
       });
 
-      const awsP50 = labels.map(l => {
-        const hit = filtered.find(i => i.milestone === l && i.platform === 'aws');
-        return hit ? +(hit.p50_sec / 60).toFixed(2) : null;
-      });
-      const azureP50 = labels.map(l => {
-        const hit = filtered.find(i => i.milestone === l && i.platform === 'azure');
-        return hit ? +(hit.p50_sec / 60).toFixed(2) : null;
-      });
+      // One dataset per platform present in the data, ordered by PLATFORM_ORDER
+      // so AWS/Azure/GCP/KubeVirt bars sit in a stable, comparable sequence.
+      const present = [...new Set(filtered.map(i => normalizePlatform(i.platform)))];
+      const ordered = PLATFORM_ORDER.filter(platform => present.includes(platform));
+      for (const platform of present) if (!ordered.includes(platform)) ordered.push(platform);
 
-      const datasets = [];
-      if (awsP50.some(v => v !== null)) {
-        datasets.push({ label: 'AWS p50 (min)', data: awsP50, backgroundColor: platformChartColor('aws') });
-      }
-      if (azureP50.some(v => v !== null)) {
-        datasets.push({ label: 'Azure p50 (min)', data: azureP50, backgroundColor: platformChartColor('azure') });
-      }
+      const datasets = ordered.map(platform => {
+        const data = labels.map(l => {
+          const hit = filtered.find(i => i.milestone === l && normalizePlatform(i.platform) === platform);
+          return hit && isNum(hit.p50_sec) ? +(Number(hit.p50_sec) / 60).toFixed(2) : null;
+        });
+        return { label: `${platformChartLabel(platform)} p50 (min)`, data, backgroundColor: platformChartColor(platform) };
+      }).filter(ds => ds.data.some(v => v !== null));
 
       if (!labels.length || !datasets.length) {
         $('breakdownWrap').style.height = '340px';
@@ -2606,7 +2666,7 @@
       const groups = new Map();
       for (const name of components) {
         const group = {};
-        for (const row of grouped.get(name)) group[String(row.platform)] = row;
+        for (const row of grouped.get(name)) group[normalizePlatform(row.platform)] = row;
         groups.set(name, group);
       }
       const componentGroup = (name) => groups.get(name);
@@ -2713,7 +2773,7 @@
         pagerId: 'podPager',
         emptyHtml: '<tr><td colspan="10" style="color:var(--muted)">No control-plane pod data matches the selected filters.</td></tr>',
         renderRow: (r) => {
-          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const pCls = platformBadgeClass(r.platform);
           return `
             <tr>
               <td><span class="badge ${pCls}">${escapeHtml(platformChartLabel(r.platform).toUpperCase())}</span></td>
@@ -2765,7 +2825,7 @@
       const groups = new Map();
       for (const name of variants) {
         const group = {};
-        for (const row of grouped.get(name)) group[String(row.platform)] = row;
+        for (const row of grouped.get(name)) group[normalizePlatform(row.platform)] = row;
         groups.set(name, group);
       }
       const variantGroup = (name) => groups.get(name);
@@ -2784,11 +2844,16 @@
         return diff !== 0 ? diff : a.localeCompare(b);
       });
 
+      const hasDuration = (item) => Boolean(item) &&
+        (isNum(item.p50_hc_destroy_sec) || isNum(item.p50_infra_destroy_sec) || isNum(item.p50_total_destroy_sec));
+      const presentPlatforms = [...new Set(rows.map(r => normalizePlatform(r.platform)))];
       const platforms = PLATFORM_ORDER.filter(platform =>
-        variants.some(name => {
-          const item = variantGroup(name)[platform];
-          return Boolean(item) && (isNum(item.p50_hc_destroy_sec) || isNum(item.p50_infra_destroy_sec));
-        }));
+        presentPlatforms.includes(platform) && variants.some(name => hasDuration(variantGroup(name)[platform])));
+      for (const platform of presentPlatforms) {
+        if (!platforms.includes(platform) && variants.some(name => hasDuration(variantGroup(name)[platform]))) {
+          platforms.push(platform);
+        }
+      }
 
       const minutes = (sec) => (isNum(sec) ? +(Number(sec) / 60).toFixed(2) : null);
 
@@ -2805,26 +2870,44 @@
           lookup[platform] = {};
           for (const name of variants) lookup[platform][name] = variantGroup(name)[platform] || null;
           const label = platformChartLabel(platform);
+          const split = variants.some(name => {
+            const item = lookup[platform][name];
+            return Boolean(item) && (isNum(item.p50_hc_destroy_sec) || isNum(item.p50_infra_destroy_sec));
+          });
           // Each platform gets its own stack id: datasets sharing a stack id
           // pile up, distinct ids render side by side per variant.
-          datasets.push({
-            label: `${label} · HC Destroy p50 (min)`,
-            data: variants.map(name => minutes(lookup[platform][name] ? lookup[platform][name].p50_hc_destroy_sec : null)),
-            backgroundColor: platformChartColor(platform, 'solid'),
-            stack: platform,
-            platform,
-            secField: 'p50_hc_destroy_sec',
-            borderWidth: 0
-          });
-          datasets.push({
-            label: `${label} · Infra Destroy p50 (min)`,
-            data: variants.map(name => minutes(lookup[platform][name] ? lookup[platform][name].p50_infra_destroy_sec : null)),
-            backgroundColor: platformChartColor(platform, 'faint'),
-            stack: platform,
-            platform,
-            secField: 'p50_infra_destroy_sec',
-            borderWidth: 0
-          });
+          if (split) {
+            datasets.push({
+              label: `${label} · HC Destroy p50 (min)`,
+              data: variants.map(name => minutes(lookup[platform][name] ? lookup[platform][name].p50_hc_destroy_sec : null)),
+              backgroundColor: platformChartColor(platform, 'solid'),
+              stack: platform,
+              platform,
+              secField: 'p50_hc_destroy_sec',
+              borderWidth: 0
+            });
+            datasets.push({
+              label: `${label} · Infra Destroy p50 (min)`,
+              data: variants.map(name => minutes(lookup[platform][name] ? lookup[platform][name].p50_infra_destroy_sec : null)),
+              backgroundColor: platformChartColor(platform, 'faint'),
+              stack: platform,
+              platform,
+              secField: 'p50_infra_destroy_sec',
+              borderWidth: 0
+            });
+          } else {
+            // GCP/KubeVirt destroy logs only report a total, with no HC vs
+            // Infra split, so plot the total as a single clearly-labelled bar.
+            datasets.push({
+              label: `${label} · Total Destroy p50 (min)`,
+              data: variants.map(name => minutes(lookup[platform][name] ? lookup[platform][name].p50_total_destroy_sec : null)),
+              backgroundColor: platformChartColor(platform, 'solid'),
+              stack: platform,
+              platform,
+              secField: 'p50_total_destroy_sec',
+              borderWidth: 0
+            });
+          }
         }
 
         teardownChart = new Chart($('teardownChart'), {
@@ -2889,7 +2972,7 @@
         pagerId: 'teardownPager',
         emptyHtml: '<tr><td colspan="7" style="color:var(--muted)">No teardown data matches the selected filters.</td></tr>',
         renderRow: (r) => {
-          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const pCls = platformBadgeClass(r.platform);
           return `
             <tr>
               <td><span class="badge ${pCls}">${escapeHtml(platformChartLabel(r.platform).toUpperCase())}</span></td>
@@ -2978,7 +3061,7 @@
         pagerId: 'variantPager',
         emptyHtml: '<tr><td colspan="7" style="color:var(--muted)">No variant data matches the selected filters.</td></tr>',
         renderRow: (r) => {
-          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const pCls = platformBadgeClass(r.platform);
           return `
             <tr class="clickable" data-variant="${escapeHtml(r.variant)}" onclick="selectVariant(this.dataset.variant)">
               <td><span class="badge ${pCls}">${escapeHtml(r.platform.toUpperCase())}</span></td>
@@ -3042,7 +3125,7 @@
         pagerId: 'promGaugesPager',
         emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No transient lifecycle gauges have been scraped for the selected filters yet.</td></tr>',
         renderRow: (r) => {
-          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const pCls = platformBadgeClass(r.platform);
           const kind = r.resource_kind
             ? `<div style="color:var(--muted);font-size:0.72rem">${escapeHtml(r.resource_kind)}</div>`
             : '';
@@ -3072,7 +3155,7 @@
         pagerId: 'promHistPager',
         emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No transition histograms have been scraped for the selected filters yet.</td></tr>',
         renderRow: (r) => {
-          const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const pCls = platformBadgeClass(r.platform);
           const maxLE = isNum(r.max_bucket_le) ? Math.round(Number(r.max_bucket_le)) : null;
           const overflow = isNum(r.overflow_count) ? Number(r.overflow_count) : 0;
           const ceiling = maxLE === null ? '—' : `\u2264${maxLE}s`;
@@ -3118,7 +3201,7 @@
         return;
       }
       body.innerHTML = runs.map(r => {
-        const pCls = r.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+        const pCls = platformBadgeClass(r.platform);
         const rCls = r.result === 'SUCCESS' ? 'badge-ok' : 'badge-fail';
         const prText = r.pr_number
           ? `<button class="link-btn" data-pr="${escapeHtml(r.pr_number)}" onclick="event.stopPropagation(); selectPR(Number(this.dataset.pr))">#${escapeHtml(r.pr_number)}</button> <span style="color:var(--muted)">${escapeHtml((r.pr_title || '').slice(0, 55))}</span>`
@@ -3299,7 +3382,7 @@
         pagerId: 'prPager',
         emptyHtml: '<tr><td colspan="8" style="color:var(--muted)">No HostedCluster/NodePool milestone samples were found for this PR.</td></tr>',
         renderRow: (c) => {
-          const pCls = c.platform === 'aws' ? 'badge-aws' : 'badge-azure';
+          const pCls = platformBadgeClass(c.platform);
           const deltaCls = c.status === 'regression' ? 'delta-up' : (c.status === 'improvement' ? 'delta-down' : '');
           const delta = c.delta_sec === null || c.delta_sec === undefined
             ? '—'

@@ -274,6 +274,64 @@ status:
 				"AzurePrivateDNSAvailable":           780,
 			},
 		},
+		{
+			name:    "When a GCP HostedCluster has every GCP endpoint, firewall, and credential condition, it should record each GCP milestone",
+			variant: "public",
+			raw: []byte(`
+metadata:
+  name: gcp-public-a73961cb7b
+  namespace: clusters
+  creationTimestamp: "2026-12-02T10:00:00Z"
+spec:
+  controllerAvailabilityPolicy: HighlyAvailable
+  platform:
+    type: GCP
+status:
+  conditions:
+  - type: InfrastructureReady
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:04:00Z"
+  - type: GCPEndpointAvailable
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:05:00Z"
+  - type: GCPServiceAttachmentAvailable
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:06:00Z"
+  - type: GCPFirewallRulesReady
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:07:00Z"
+  - type: ValidGCPWorkloadIdentity
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:03:00Z"
+  - type: ValidGCPCredentials
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:02:30Z"
+  - type: Available
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:09:30Z"
+  version:
+    history:
+    - state: Completed
+      startedTime: "2026-12-02T10:00:00Z"
+      completionTime: "2026-12-02T10:10:00Z"
+      version: "4.21.0"
+`),
+			wantPlatform:               "gcp",
+			wantTopology:               "HighlyAvailable",
+			wantReleaseVersion:         "4.21.0",
+			wantInitialVersionReadySec: 600,
+			wantControlPlaneReadySec:   570,
+			wantControlPlaneMilestone:  false,
+			wantMilestoneSeconds: map[string]float64{
+				"InfrastructureReady":           240,
+				"GCPEndpointAvailable":          300,
+				"GCPServiceAttachmentAvailable": 360,
+				"GCPFirewallRulesReady":         420,
+				"ValidGCPWorkloadIdentity":      180,
+				"ValidGCPCredentials":           150,
+				"Available":                     570,
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -317,6 +375,86 @@ status:
 				}
 			}
 		})
+	}
+}
+
+// TestParseKubeVirtHostedClusterAndNodePool verifies KubeVirt platform
+// detection plus the KubeVirt-specific NodePool readiness conditions.
+func TestParseKubeVirtHostedClusterAndNodePool(t *testing.T) {
+	t.Parallel()
+
+	hcYAML := []byte(`
+metadata:
+  name: kubevirt-936867c5e1a429184fd5
+  namespace: clusters
+  creationTimestamp: "2026-12-02T10:00:00Z"
+spec:
+  controllerAvailabilityPolicy: HighlyAvailable
+  platform:
+    type: KubeVirt
+status:
+  conditions:
+  - type: ValidKubeVirtInfraNetworkMTU
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:06:00Z"
+  - type: Available
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:09:00Z"
+  version:
+    history:
+    - state: Completed
+      startedTime: "2026-12-02T10:00:00Z"
+      completionTime: "2026-12-02T10:10:00Z"
+      version: "4.21.0"
+`)
+
+	npYAML := []byte(`
+metadata:
+  name: kubevirt-936867c5e1a429184fd5
+  namespace: clusters
+  creationTimestamp: "2026-12-02T10:00:00Z"
+spec:
+  clusterName: kubevirt-936867c5e1a429184fd5
+  replicas: 2
+status:
+  conditions:
+  - type: AllMachinesReady
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:08:00Z"
+  - type: AllNodesHealthy
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:09:30Z"
+  - type: Ready
+    status: "True"
+    lastTransitionTime: "2026-12-02T10:10:00Z"
+`)
+
+	ct, err := ParseHostedCluster("public", hcYAML)
+	if err != nil {
+		t.Fatalf("ParseHostedCluster failed: %v", err)
+	}
+	if ct.Platform != "kubevirt" {
+		t.Errorf("platform = %q, want kubevirt", ct.Platform)
+	}
+	requireSeconds(t, "initialVersionReadySec", ct.InitialVersionReadySec, 600)
+	requireSeconds(t, "controlPlaneReadySec", ct.ControlPlaneReadySec, 540)
+	if got := durationsFor(ct.Milestones, "ValidKubeVirtInfraNetworkMTU"); len(got) != 1 || got[0] != 360 {
+		t.Errorf("ValidKubeVirtInfraNetworkMTU durations = %v, want [360]", got)
+	}
+
+	if err := ParseNodePool(ct, npYAML); err != nil {
+		t.Fatalf("ParseNodePool failed: %v", err)
+	}
+	requireSeconds(t, "nodePoolReadySec", ct.NodePoolReadySec, 600)
+	for name, want := range map[string]float64{
+		"AllMachinesReady": 480,
+		"AllNodesHealthy":  570,
+		"Ready":            600,
+	} {
+		got := durationsFor(ct.Milestones, name)
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("NodePool milestone %q durations = %v, want [%v]", name, got, want)
+		}
 	}
 }
 

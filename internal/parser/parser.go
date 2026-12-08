@@ -58,6 +58,10 @@ var trackedHCConditions = map[string]bool{
 	"AzurePrivateDNSAvailable":              true,
 	"GCPEndpointAvailable":                  true,
 	"GCPServiceAttachmentAvailable":         true,
+	"GCPFirewallRulesReady":                 true,
+	"ValidGCPWorkloadIdentity":              true,
+	"ValidGCPCredentials":                   true,
+	"ValidKubeVirtInfraNetworkMTU":          true,
 	"ValidAWSIdentityProvider":              true,
 	"ConfigOperatorReconciliationSucceeded": true,
 }

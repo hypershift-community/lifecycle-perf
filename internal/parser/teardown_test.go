@@ -97,6 +97,47 @@ some unstructured progress line
 			},
 		},
 		{
+			name:     "gcp reports a total-only teardown (no HC vs Infra split)",
+			platform: "gcp",
+			raw: `2026/12/02 14:02:59 Destroying cluster default-a73961cb7b (default, infraID=default-a73961cb7b)
+{"level":"info","ts":"2026-12-02T14:03:00Z","msg":"Found hosted cluster","namespace":"clusters","name":"default-a73961cb7b"}
+{"level":"info","ts":"2026-12-02T14:03:05Z","msg":"Deleting hosted cluster","namespace":"clusters","name":"default-a73961cb7b"}
+{"level":"info","ts":"2026-12-02T14:09:41Z","msg":"Successfully destroyed cluster and infrastructure","namespace":"clusters","name":"default-a73961cb7b","infraID":"default-a73961cb7b"}
+`,
+			want: []TeardownTiming{
+				{
+					Variant:         "default",
+					ClusterName:     "default-a73961cb7b",
+					Platform:        "gcp",
+					StartedAt:       mustParseTime(t, "2026-12-02T14:03:00Z"),
+					HCDestroySec:    nil,
+					InfraDestroySec: nil,
+					TotalDestroySec: float64Ptr(401),
+					Succeeded:       true,
+				},
+			},
+		},
+		{
+			name:     "kubevirt reports a total-only teardown keyed by hashed cluster name",
+			platform: "kubevirt",
+			raw: `{"level":"info","ts":"2026-12-02T14:03:00Z","msg":"Found hosted cluster","namespace":"clusters","name":"936867c5e1a429184fd5"}
+{"level":"info","ts":"2026-12-02T14:03:02Z","msg":"Deleting hosted cluster","namespace":"clusters","name":"936867c5e1a429184fd5"}
+{"level":"info","ts":"2026-12-02T14:07:30Z","msg":"Successfully destroyed cluster and infrastructure","namespace":"clusters","name":"936867c5e1a429184fd5"}
+`,
+			want: []TeardownTiming{
+				{
+					Variant:         "936867c5e1a429184fd5",
+					ClusterName:     "936867c5e1a429184fd5",
+					Platform:        "kubevirt",
+					StartedAt:       mustParseTime(t, "2026-12-02T14:03:00Z"),
+					HCDestroySec:    nil,
+					InfraDestroySec: nil,
+					TotalDestroySec: float64Ptr(270),
+					Succeeded:       true,
+				},
+			},
+		},
+		{
 			name:     "incomplete teardown is not successful",
 			platform: "aws",
 			raw: `{"level":"info","ts":"2026-12-02T14:03:00Z","msg":"Deleting hosted cluster","namespace":"clusters","name":"public-114c483186"}

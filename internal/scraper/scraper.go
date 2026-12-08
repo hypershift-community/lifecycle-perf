@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"strings"
 	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/config"
 	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/gcs"
@@ -348,71 +351,35 @@ type clusterPods struct {
 	pods        []parser.PodTiming
 }
 
+// defaultV1Variant is the single variant label used for v1-dump builds. Their
+// only cluster is named with an opaque 20-char hash, so using that name as the
+// variant would scatter unrelated builds across cosmetic variants.
+const defaultV1Variant = "default"
+
 func (s *Scraper) scrapeBuild(ctx context.Context, job config.JobConfig, b gcs.BuildSummary) (buildResult, error) {
 	prefix := b.GCSPrefix()
-	dumpBase := fmt.Sprintf("%s/artifacts/%s/dump/artifacts/", prefix, job.Target)
-
-	variantPrefixes, err := s.source.ListPrefixes(ctx, dumpBase)
-	if err != nil && !errors.Is(err, gcs.ErrNotFound) {
-		return buildResult{}, fmt.Errorf("list dump variants (%s): %w", dumpBase, err)
-	}
 
 	var clusters []parser.ClusterTiming
 	var podSets []clusterPods
-	for _, vp := range variantPrefixes {
-		variant := parser.NormalizeVariant(vp)
-		if variant == "" {
-			continue
+	if job.EffectiveLayout() == config.LayoutV1Dump {
+		cs, ps := s.scrapeDumpDir(ctx, v1DumpDir(prefix, job.Target), defaultV1Variant)
+		clusters = append(clusters, cs...)
+		podSets = append(podSets, ps...)
+	} else {
+		dumpBase := fmt.Sprintf("%s/artifacts/%s/dump/artifacts/", prefix, job.Target)
+		variantPrefixes, err := s.source.ListPrefixes(ctx, dumpBase)
+		if err != nil && !errors.Is(err, gcs.ErrNotFound) {
+			return buildResult{}, fmt.Errorf("list dump variants (%s): %w", dumpBase, err)
 		}
-		resPrefix := vp + "namespaces/clusters/hypershift.openshift.io/"
-		objects, err := s.source.ListObjects(ctx, resPrefix)
-		if err != nil {
-			continue
-		}
-
-		var hcObj string
-		var npObjs []string
-		for _, obj := range objects {
-			if strings.Contains(obj, "/hostedclusters/") && strings.HasSuffix(obj, ".yaml") {
-				hcObj = obj
-			} else if strings.Contains(obj, "/nodepools/") && strings.HasSuffix(obj, ".yaml") {
-				npObjs = append(npObjs, obj)
-			}
-		}
-		if hcObj == "" {
-			continue
-		}
-
-		hcRaw, err := s.source.FetchObject(ctx, hcObj)
-		if err != nil {
-			s.logger.Debug("fetch HostedCluster YAML failed", "obj", hcObj, "err", err)
-			continue
-		}
-		ct, err := parser.ParseHostedCluster(variant, hcRaw)
-		if err != nil {
-			s.logger.Debug("parse HostedCluster YAML failed", "obj", hcObj, "err", err)
-			continue
-		}
-
-		for _, npObj := range npObjs {
-			npRaw, err := s.source.FetchObject(ctx, npObj)
-			if err != nil {
+		for _, vp := range variantPrefixes {
+			variant := parser.NormalizeVariant(vp)
+			if variant == "" {
 				continue
 			}
-			if err := parser.ParseNodePool(ct, npRaw); err != nil {
-				s.logger.Debug("parse NodePool YAML failed", "obj", npObj, "err", err)
-			}
+			cs, ps := s.scrapeDumpDir(ctx, vp, variant)
+			clusters = append(clusters, cs...)
+			podSets = append(podSets, ps...)
 		}
-
-		if pods := s.scrapeControlPlanePods(ctx, vp, ct); len(pods) > 0 {
-			podSets = append(podSets, clusterPods{
-				variant:     ct.Variant,
-				clusterName: ct.ClusterName,
-				pods:        pods,
-			})
-		}
-
-		clusters = append(clusters, *ct)
 	}
 
 	rec := store.RunRecord{
@@ -451,6 +418,108 @@ func (s *Scraper) scrapeBuild(ctx context.Context, job config.JobConfig, b gcs.B
 	s.savePromObservations(ctx, b.ID, promMetricsObjectPaths(prefix, job.Target))
 
 	return res, nil
+}
+
+// v1DumpDir returns the hypershift-dump directory a v1-dump job writes its
+// single cluster dump under.
+func v1DumpDir(prefix, target string) string {
+	return fmt.Sprintf("%s/artifacts/%s/hypershift-dump/artifacts/", prefix, target)
+}
+
+// nodePoolOwner is the subset of a NodePool needed to attribute it to its
+// HostedCluster when a dump directory holds more than one cluster.
+type nodePoolOwner struct {
+	Metadata struct {
+		Name string `yaml:"name"`
+	} `yaml:"metadata"`
+	Spec struct {
+		ClusterName string `yaml:"clusterName"`
+	} `yaml:"spec"`
+}
+
+// nodePoolBelongsTo reports whether the NodePool at objPath belongs to the
+// named HostedCluster. It prefers spec.clusterName and falls back to the
+// resource-name prefix convention (<cluster>-<suffix>).
+func nodePoolBelongsTo(raw []byte, objPath, clusterName string) bool {
+	var owner nodePoolOwner
+	if err := yaml.Unmarshal(raw, &owner); err != nil {
+		return false
+	}
+	if owner.Spec.ClusterName != "" {
+		return owner.Spec.ClusterName == clusterName
+	}
+	name := owner.Metadata.Name
+	if name == "" {
+		name = strings.TrimSuffix(path.Base(objPath), ".yaml")
+	}
+	return name == clusterName || strings.HasPrefix(name, clusterName+"-")
+}
+
+// scrapeDumpDir parses every HostedCluster found in dumpDir's
+// clusters/hypershift.openshift.io namespace, attaches the NodePools that
+// belong to each, and scrapes the matching control-plane pods. A missing or
+// unreadable directory yields no clusters: non-v2 jobs often carry no dump at
+// all, which must not fail the build scrape.
+func (s *Scraper) scrapeDumpDir(ctx context.Context, dumpDir, variant string) ([]parser.ClusterTiming, []clusterPods) {
+	resPrefix := dumpDir + "namespaces/clusters/hypershift.openshift.io/"
+	objects, err := s.source.ListObjects(ctx, resPrefix)
+	if errors.Is(err, gcs.ErrNotFound) {
+		s.logger.Debug("no cluster dump directory", "prefix", resPrefix)
+		return nil, nil
+	}
+	if err != nil {
+		s.logger.Debug("list cluster dump failed", "prefix", resPrefix, "err", err)
+		return nil, nil
+	}
+
+	var hcObjs, npObjs []string
+	for _, obj := range objects {
+		switch {
+		case strings.Contains(obj, "/hostedclusters/") && strings.HasSuffix(obj, ".yaml"):
+			hcObjs = append(hcObjs, obj)
+		case strings.Contains(obj, "/nodepools/") && strings.HasSuffix(obj, ".yaml"):
+			npObjs = append(npObjs, obj)
+		}
+	}
+
+	var clusters []parser.ClusterTiming
+	var podSets []clusterPods
+	for _, hcObj := range hcObjs {
+		hcRaw, err := s.source.FetchObject(ctx, hcObj)
+		if err != nil {
+			s.logger.Debug("fetch HostedCluster YAML failed", "obj", hcObj, "err", err)
+			continue
+		}
+		ct, err := parser.ParseHostedCluster(variant, hcRaw)
+		if err != nil {
+			s.logger.Debug("parse HostedCluster YAML failed", "obj", hcObj, "err", err)
+			continue
+		}
+
+		for _, npObj := range npObjs {
+			npRaw, err := s.source.FetchObject(ctx, npObj)
+			if err != nil {
+				continue
+			}
+			if len(hcObjs) > 1 && !nodePoolBelongsTo(npRaw, npObj, ct.ClusterName) {
+				continue
+			}
+			if err := parser.ParseNodePool(ct, npRaw); err != nil {
+				s.logger.Debug("parse NodePool YAML failed", "obj", npObj, "err", err)
+			}
+		}
+
+		if pods := s.scrapeControlPlanePods(ctx, dumpDir, ct); len(pods) > 0 {
+			podSets = append(podSets, clusterPods{
+				variant:     ct.Variant,
+				clusterName: ct.ClusterName,
+				pods:        pods,
+			})
+		}
+
+		clusters = append(clusters, *ct)
+	}
+	return clusters, podSets
 }
 
 // controlPlanePodsPrefix returns the GCS prefix holding a HostedCluster's
@@ -555,11 +624,21 @@ func destroyGuestsLogPath(prefix, target string) string {
 	return fmt.Sprintf("%s/artifacts/%s/destroy-guests/build-log.txt", prefix, target)
 }
 
+// destroyLogPath returns the GCS object holding a build's teardown harness log.
+// v2 builds write it under destroy-guests/; v1-dump builds (kubevirt) write it
+// under destroy/.
+func destroyLogPath(prefix string, job config.JobConfig) string {
+	if job.EffectiveLayout() == config.LayoutV1Dump {
+		return fmt.Sprintf("%s/artifacts/%s/destroy/build-log.txt", prefix, job.Target)
+	}
+	return destroyGuestsLogPath(prefix, job.Target)
+}
+
 // saveTeardownTimings opportunistically imports teardown timings from the
 // destroy-guests log. A missing log is expected for non-teardown builds and
 // must not fail the scrape. It must run after SaveRun for the foreign key.
 func (s *Scraper) saveTeardownTimings(ctx context.Context, job config.JobConfig, buildID, prefix string) int {
-	objectPath := destroyGuestsLogPath(prefix, job.Target)
+	objectPath := destroyLogPath(prefix, job)
 	raw, err := s.source.FetchObject(ctx, objectPath)
 	if errors.Is(err, gcs.ErrNotFound) {
 		s.logger.Debug("no destroy-guests log", "build_id", buildID, "obj", objectPath)
@@ -573,6 +652,13 @@ func (s *Scraper) saveTeardownTimings(ctx context.Context, job config.JobConfig,
 	timings := parser.ParseDestroyGuestsLog(job.Platform, raw)
 	if len(timings) == 0 {
 		return 0
+	}
+	if job.EffectiveLayout() == config.LayoutV1Dump {
+		// v1-dump clusters are labelled with the single implicit variant so
+		// teardowns join back to the scraped cluster row.
+		for i := range timings {
+			timings[i].Variant = defaultV1Variant
+		}
 	}
 
 	if err := s.store.SaveTeardownTimings(ctx, buildID, timings); err != nil {
