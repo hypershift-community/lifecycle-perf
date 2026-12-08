@@ -677,28 +677,69 @@ func TestMergeHistogramsMixedBucketBounds(t *testing.T) {
 		SampleCount: 10, SampleSum: 1000,
 		Buckets: []HistogramBucket{{LE: 100, Count: 2}, {LE: 300, Count: 6}, {LE: 600, Count: 9}},
 	}
-	post := Histogram{
+	postA := Histogram{
 		SampleCount: 4, SampleSum: 500,
 		Buckets: []HistogramBucket{
 			{LE: 100, Count: 1}, {LE: 300, Count: 2}, {LE: 600, Count: 3},
 			{LE: 1200, Count: 4}, {LE: 2400, Count: 4},
 		},
 	}
+	postB := Histogram{
+		SampleCount: 6, SampleSum: 900,
+		Buckets: []HistogramBucket{
+			{LE: 100, Count: 2}, {LE: 300, Count: 4}, {LE: 600, Count: 5},
+			{LE: 1200, Count: 6}, {LE: 2400, Count: 6},
+		},
+	}
 
-	buckets, totalCount, totalSum := MergeHistograms([]Histogram{pre, post})
-	if totalCount != 14 {
-		t.Errorf("totalCount = %d, want 14", totalCount)
+	got := MergeHistograms([]Histogram{pre, postA, postB})
+	// Only the two post-#10507 snapshots (widest schema, maxLE 2400) count.
+	if got.SampleCount != 10 {
+		t.Errorf("SampleCount = %d, want 10", got.SampleCount)
 	}
-	if totalSum != 1500 {
-		t.Errorf("totalSum = %v, want 1500", totalSum)
+	if got.SampleSum != 1400 {
+		t.Errorf("SampleSum = %v, want 1400", got.SampleSum)
 	}
-	want := []HistogramBucket{{LE: 100, Count: 3}, {LE: 300, Count: 8}, {LE: 600, Count: 12}}
-	if len(buckets) != len(want) {
-		t.Fatalf("merged buckets = %+v, want %+v", buckets, want)
+	if got.Builds != 2 {
+		t.Errorf("Builds = %d, want 2", got.Builds)
+	}
+	want := []HistogramBucket{
+		{LE: 100, Count: 3}, {LE: 300, Count: 6}, {LE: 600, Count: 8},
+		{LE: 1200, Count: 10}, {LE: 2400, Count: 10},
+	}
+	if len(got.Buckets) != len(want) {
+		t.Fatalf("buckets = %+v, want %+v", got.Buckets, want)
 	}
 	for i, w := range want {
-		if buckets[i] != w {
-			t.Errorf("bucket[%d] = %+v, want %+v", i, buckets[i], w)
+		if got.Buckets[i] != w {
+			t.Errorf("bucket[%d] = %+v, want %+v", i, got.Buckets[i], w)
+		}
+	}
+}
+
+func TestMergeHistogramsPreOnlyUses600s(t *testing.T) {
+	a := Histogram{SampleCount: 10, SampleSum: 1000,
+		Buckets: []HistogramBucket{{LE: 100, Count: 2}, {LE: 300, Count: 6}, {LE: 600, Count: 9}}}
+	b := Histogram{SampleCount: 4, SampleSum: 400,
+		Buckets: []HistogramBucket{{LE: 100, Count: 1}, {LE: 300, Count: 2}, {LE: 600, Count: 3}}}
+
+	got := MergeHistograms([]Histogram{a, b})
+	if got.Builds != 2 {
+		t.Errorf("Builds = %d, want 2", got.Builds)
+	}
+	if got.SampleCount != 14 {
+		t.Errorf("SampleCount = %d, want 14", got.SampleCount)
+	}
+	if got.SampleSum != 1400 {
+		t.Errorf("SampleSum = %v, want 1400", got.SampleSum)
+	}
+	want := []HistogramBucket{{LE: 100, Count: 3}, {LE: 300, Count: 8}, {LE: 600, Count: 12}}
+	if len(got.Buckets) != len(want) {
+		t.Fatalf("buckets = %+v, want %+v", got.Buckets, want)
+	}
+	for i, w := range want {
+		if got.Buckets[i] != w {
+			t.Errorf("bucket[%d] = %+v, want %+v", i, got.Buckets[i], w)
 		}
 	}
 }
@@ -707,17 +748,20 @@ func TestMergeHistogramsUsesAllBucketsWhenPostOnly(t *testing.T) {
 	a := Histogram{SampleCount: 3, SampleSum: 100, Buckets: []HistogramBucket{{LE: 600, Count: 2}, {LE: 2400, Count: 3}}}
 	b := Histogram{SampleCount: 2, SampleSum: 50, Buckets: []HistogramBucket{{LE: 600, Count: 1}, {LE: 2400, Count: 2}}}
 
-	buckets, totalCount, _ := MergeHistograms([]Histogram{a, b})
-	if totalCount != 5 {
-		t.Errorf("totalCount = %d, want 5", totalCount)
+	got := MergeHistograms([]Histogram{a, b})
+	if got.SampleCount != 5 {
+		t.Errorf("SampleCount = %d, want 5", got.SampleCount)
+	}
+	if got.Builds != 2 {
+		t.Errorf("Builds = %d, want 2", got.Builds)
 	}
 	want := []HistogramBucket{{LE: 600, Count: 3}, {LE: 2400, Count: 5}}
-	if len(buckets) != len(want) {
-		t.Fatalf("buckets = %+v, want %+v", buckets, want)
+	if len(got.Buckets) != len(want) {
+		t.Fatalf("buckets = %+v, want %+v", got.Buckets, want)
 	}
 	for i, w := range want {
-		if buckets[i] != w {
-			t.Errorf("bucket[%d] = %+v, want %+v", i, buckets[i], w)
+		if got.Buckets[i] != w {
+			t.Errorf("bucket[%d] = %+v, want %+v", i, got.Buckets[i], w)
 		}
 	}
 }
@@ -725,12 +769,35 @@ func TestMergeHistogramsUsesAllBucketsWhenPostOnly(t *testing.T) {
 func TestMergeHistogramsSkipsEmptyBuilds(t *testing.T) {
 	real := Histogram{SampleCount: 2, SampleSum: 10, Buckets: []HistogramBucket{{LE: 600, Count: 2}}}
 	empty := Histogram{SampleCount: 0, SampleSum: 0}
-	buckets, totalCount, _ := MergeHistograms([]Histogram{real, empty})
-	if totalCount != 2 {
-		t.Errorf("totalCount = %d, want 2", totalCount)
+	got := MergeHistograms([]Histogram{real, empty})
+	if got.SampleCount != 2 {
+		t.Errorf("SampleCount = %d, want 2", got.SampleCount)
 	}
-	if len(buckets) != 1 || buckets[0] != (HistogramBucket{LE: 600, Count: 2}) {
-		t.Errorf("buckets = %+v", buckets)
+	if got.Builds != 1 {
+		t.Errorf("Builds = %d, want 1", got.Builds)
+	}
+	if len(got.Buckets) != 1 || got.Buckets[0] != (HistogramBucket{LE: 600, Count: 2}) {
+		t.Errorf("buckets = %+v", got.Buckets)
+	}
+}
+
+func TestMergeHistogramsNoBucketsPreservesTotals(t *testing.T) {
+	a := Histogram{SampleCount: 3, SampleSum: 30}
+	b := Histogram{SampleCount: 5, SampleSum: 70}
+	c := Histogram{SampleCount: 0, SampleSum: 0}
+
+	got := MergeHistograms([]Histogram{a, b, c})
+	if got.Buckets != nil {
+		t.Errorf("Buckets = %+v, want nil", got.Buckets)
+	}
+	if got.SampleCount != 8 {
+		t.Errorf("SampleCount = %d, want 8", got.SampleCount)
+	}
+	if got.SampleSum != 100 {
+		t.Errorf("SampleSum = %v, want 100", got.SampleSum)
+	}
+	if got.Builds != 2 {
+		t.Errorf("Builds = %d, want 2", got.Builds)
 	}
 }
 

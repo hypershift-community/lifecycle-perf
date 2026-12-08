@@ -2119,33 +2119,33 @@ func (s *PostgresStore) GetPromMetricsSummary(ctx context.Context, filter TrendF
 	}
 
 	for key, hists := range grouped {
-		buckets, totalCount, totalSum := promdump.MergeHistograms(hists)
+		merged := promdump.MergeHistograms(hists)
 		stat := PromHistogramStat{
 			Platform:     key.platform,
 			MetricName:   key.metricName,
 			ResourceKind: key.resourceKind,
 			Condition:    key.condition,
-			Builds:       len(hists),
-			SampleCount:  totalCount,
+			Builds:       merged.Builds,
+			SampleCount:  merged.SampleCount,
 		}
-		if totalCount > 0 {
-			mean := totalSum / float64(totalCount)
+		if merged.SampleCount > 0 {
+			mean := merged.SampleSum / float64(merged.SampleCount)
 			stat.MeanSec = &mean
 		}
-		if p50, ok := promdump.HistogramQuantile(0.50, buckets, totalCount); ok {
+		if p50, ok := promdump.HistogramQuantile(0.50, merged.Buckets, merged.SampleCount); ok {
 			stat.P50Sec = &p50
 		}
-		if p95, ok := promdump.HistogramQuantile(0.95, buckets, totalCount); ok {
+		if p95, ok := promdump.HistogramQuantile(0.95, merged.Buckets, merged.SampleCount); ok {
 			stat.P95Sec = &p95
 		}
-		if len(buckets) > 0 {
-			last := buckets[len(buckets)-1]
+		if len(merged.Buckets) > 0 {
+			last := merged.Buckets[len(merged.Buckets)-1]
 			stat.MaxBucketLE = last.LE
-			if last.Count < totalCount {
-				stat.OverflowCount = totalCount - last.Count
+			if last.Count < merged.SampleCount {
+				stat.OverflowCount = merged.SampleCount - last.Count
 			}
 		} else {
-			stat.OverflowCount = totalCount
+			stat.OverflowCount = merged.SampleCount
 		}
 		summary.Histograms = append(summary.Histograms, stat)
 	}

@@ -27,35 +27,100 @@ type Histogram struct {
 	ObservedAt   time.Time         `json:"observed_at"`
 }
 
+// MergedHistogram is the result of merging several builds' snapshots of the
+// same histogram. Buckets holds the merged cumulative finite buckets (nil when
+// no snapshot carried bucket data); SampleCount, SampleSum, and Builds
+// describe exactly the snapshots that contributed to Buckets so the merged
+// view is mathematically self-consistent.
+type MergedHistogram struct {
+	Buckets     []HistogramBucket
+	SampleCount uint64
+	SampleSum   float64
+	Builds      int
+}
+
+// maxBucketLE returns the largest finite upper bound in buckets, or 0 when
+// buckets is empty.
+func maxBucketLE(buckets []HistogramBucket) float64 {
+	var maxLE float64
+	for _, b := range buckets {
+		if b.LE > maxLE {
+			maxLE = b.LE
+		}
+	}
+	return maxLE
+}
+
 // MergeHistograms combines several builds' snapshots of the same histogram.
-// SampleCount and SampleSum are summed across every snapshot. Finite buckets
-// are merged only on the upper bounds common to all snapshots that actually
-// carry data, so a pre-CNTRLPLANE-5188 build (buckets capped at 600s) and a
-// post-change build (capped at 2400s) merge on their shared bounds without
-// violating cumulative monotonicity. All snapshots are post-change in the
-// common case, so all 19 bounds up to 2400s survive.
-func MergeHistograms(hists []Histogram) ([]HistogramBucket, uint64, float64) {
+//
+// Bucket bounds are only merged across the snapshots that share the widest
+// bucket schema (the largest maximum finite upper bound). A window that mixes
+// pre-CNTRLPLANE-5188 builds (bucket cap 600s) with post-change builds (bucket
+// cap 2400s) therefore keeps the full 2400s schema from the newer builds
+// instead of being clamped to the older 600s bounds until the old build rolls
+// out. Builds that span an interior bound differently from the widest schema
+// still merge on their shared bounds, and SampleCount, SampleSum, and Builds
+// are summed over the selected (widest-schema) snapshots only so they always
+// agree with the emitted Buckets.
+//
+// Backward compatibility: a window that contains only pre-change builds has a
+// single widest schema (600s), so every snapshot is selected and merges exactly
+// as before. When no snapshot carries buckets, Buckets is nil while SampleCount,
+// SampleSum, and Builds are still reported across the snapshots that have data.
+func MergeHistograms(hists []Histogram) MergedHistogram {
 	var (
-		totalCount uint64
-		totalSum   float64
 		qualifying []Histogram
 	)
 	for _, h := range hists {
-		totalCount += h.SampleCount
-		totalSum += h.SampleSum
 		if h.SampleCount > 0 && len(h.Buckets) > 0 {
 			qualifying = append(qualifying, h)
 		}
 	}
+
 	if len(qualifying) == 0 {
-		return nil, totalCount, totalSum
+		var (
+			totalCount uint64
+			totalSum   float64
+			builds     int
+		)
+		for _, h := range hists {
+			totalCount += h.SampleCount
+			totalSum += h.SampleSum
+			if h.SampleCount > 0 {
+				builds++
+			}
+		}
+		return MergedHistogram{Buckets: nil, SampleCount: totalCount, SampleSum: totalSum, Builds: builds}
 	}
 
-	common := make(map[float64]bool, len(qualifying[0].Buckets))
-	for _, b := range qualifying[0].Buckets {
+	widestLE := maxBucketLE(qualifying[0].Buckets)
+	for _, h := range qualifying[1:] {
+		if le := maxBucketLE(h.Buckets); le > widestLE {
+			widestLE = le
+		}
+	}
+
+	selected := make([]Histogram, 0, len(qualifying))
+	for _, h := range qualifying {
+		if maxBucketLE(h.Buckets) == widestLE {
+			selected = append(selected, h)
+		}
+	}
+
+	var (
+		totalCount uint64
+		totalSum   float64
+	)
+	for _, h := range selected {
+		totalCount += h.SampleCount
+		totalSum += h.SampleSum
+	}
+
+	common := make(map[float64]bool, len(selected[0].Buckets))
+	for _, b := range selected[0].Buckets {
 		common[b.LE] = true
 	}
-	for _, h := range qualifying[1:] {
+	for _, h := range selected[1:] {
 		present := make(map[float64]bool, len(h.Buckets))
 		for _, b := range h.Buckets {
 			present[b.LE] = true
@@ -76,7 +141,7 @@ func MergeHistograms(hists []Histogram) ([]HistogramBucket, uint64, float64) {
 	merged := make([]HistogramBucket, 0, len(les))
 	for _, le := range les {
 		var count uint64
-		for _, h := range qualifying {
+		for _, h := range selected {
 			for _, b := range h.Buckets {
 				if b.LE == le {
 					count += b.Count
@@ -86,7 +151,7 @@ func MergeHistograms(hists []Histogram) ([]HistogramBucket, uint64, float64) {
 		}
 		merged = append(merged, HistogramBucket{LE: le, Count: count})
 	}
-	return merged, totalCount, totalSum
+	return MergedHistogram{Buckets: merged, SampleCount: totalCount, SampleSum: totalSum, Builds: len(selected)}
 }
 
 // HistogramQuantile implements Prometheus' histogram_quantile linear
