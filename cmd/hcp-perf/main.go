@@ -203,7 +203,7 @@ func runServe(ctx context.Context, cfg config.Config, args []string, logger *slo
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           server.New(st, logger, server.WithMetrics(m)),
+		Handler:           server.New(st, logger, server.WithMetrics(m), server.WithJobs(cfg.Jobs)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

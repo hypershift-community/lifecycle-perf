@@ -42,6 +42,49 @@
     }
     header h1 { margin: 0; font-size: 1.25rem; font-weight: 600; }
     header .sub { color: var(--muted); font-size: 0.85rem; }
+    .title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .stream-badge {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: #a5b4fc;
+      background: rgba(99, 102, 241, 0.16);
+      border: 1px solid rgba(99, 102, 241, 0.3);
+    }
+    .stream-badge:empty { display: none; }
+    .stream-nav { background: var(--surface); border-bottom: 1px solid var(--border); }
+    .stream-nav-inner {
+      width: 80%;
+      margin: 0 auto;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 0;
+    }
+    .stream-tab {
+      display: inline-flex;
+      align-items: center;
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.82rem;
+      font-weight: 500;
+      text-decoration: none;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .stream-tab:hover { color: var(--text); background: var(--surface-2); border-color: var(--border); }
+    .stream-tab.active {
+      color: var(--text);
+      background: var(--surface-2);
+      border-color: var(--accent);
+      box-shadow: inset 0 -2px 0 var(--accent);
+    }
     .header-links { display: flex; gap: 10px; align-items: center; }
     .btn {
       background: var(--surface-2);
@@ -132,6 +175,7 @@
       padding: 16px;
     }
     .panel h2 { margin: 0 0 4px; font-size: 1rem; }
+    .panel[hidden] { display: none; }
     .panel .hint { font-size: 0.8rem; color: var(--muted); margin-bottom: 12px; }
     .chart-wrap { position: relative; height: 340px; }
     .chart-empty {
@@ -473,8 +517,11 @@
 <body>
   <header>
     <div>
-      <h1>HyperShift Lifecycle Performance</h1>
-      <div class="sub">CNTRLPLANE-4310 PoC · v2 AWS, Azure, GCP &amp; KubeVirt Presubmits (main) · <span id="lastScraped">loading...</span> · active span: <span id="dateSpan">—</span> · <span class="freshness-group"><span class="freshness" id="freshness">freshness unknown</span><button type="button" class="info-icon" data-glossary="freshness" aria-label="Explain data freshness">i</button></span></div>
+      <div class="title-row">
+        <h1>HyperShift Lifecycle Performance</h1>
+        <span class="stream-badge" id="streamBadge"></span>
+      </div>
+      <div class="sub">CNTRLPLANE-4310 PoC · <span id="streamSubtitle">v2 AWS, Azure, GCP &amp; KubeVirt Presubmits (main)</span> · <span id="lastScraped">loading...</span> · active span: <span id="dateSpan">—</span> · <span class="freshness-group"><span class="freshness" id="freshness">freshness unknown</span><button type="button" class="info-icon" data-glossary="freshness" aria-label="Explain data freshness">i</button></span></div>
     </div>
     <div class="header-links">
       <button class="btn" id="glossaryBtn" type="button" onclick="openGlossary()" aria-haspopup="dialog">? Glossary</button>
@@ -482,6 +529,10 @@
       <button class="btn" onclick="refreshFiltered()">Refresh</button>
     </div>
   </header>
+
+  <nav class="stream-nav" aria-label="Dashboard streams">
+    <div class="stream-nav-inner" id="streamNav"></div>
+  </nav>
 
   <main>
     <div class="warn-banner" id="staleBanner" hidden>
@@ -954,6 +1005,181 @@
 
     const $ = (id) => document.getElementById(id);
 
+    // ---- Multi-stream navigation ----
+    // Streams partition the dashboard by (job_type, branch). The active stream
+    // is inferred synchronously from the pathname so the very first API calls
+    // are already scoped; /api/v1/streams later refines labels and platforms.
+    const KUBEVIRT_JOB = {
+      presubmit: 'e2e-kubevirt-aws-ovn-reduced',
+      periodic: 'e2e-kubevirt-aws-ovn-csi'
+    };
+
+    function streamPlatforms(kubevirtJob) {
+      return {
+        aws: 'e2e-v2-aws',
+        azure: 'e2e-v2-azure-self-managed',
+        gcp: 'e2e-v2-gke',
+        kubevirt: kubevirtJob
+      };
+    }
+
+    function periodicStream(version) {
+      return {
+        slug: `periodic-${version}`,
+        path: `/periodics/${version}`,
+        label: `OCP ${version} Periodics`,
+        title: `OCP ${version} Periodics (release-${version})`,
+        job_type: 'periodic',
+        branch: `release-${version}`,
+        version,
+        platforms: streamPlatforms(KUBEVIRT_JOB.periodic)
+      };
+    }
+
+    const MAIN_STREAM = {
+      slug: 'main-presubmits',
+      path: '/',
+      label: 'Main Presubmits',
+      title: 'Main Presubmits (main)',
+      job_type: 'presubmit',
+      branch: 'main',
+      platforms: streamPlatforms(KUBEVIRT_JOB.presubmit)
+    };
+
+    const DEFAULT_STREAMS = [MAIN_STREAM, periodicStream('5.2'), periodicStream('5.1')];
+
+    function normalizePath(pathname) {
+      const trimmed = String(pathname || '/').replace(/\/+$/, '');
+      return trimmed || '/';
+    }
+
+    function inferStreamFromPath() {
+      const path = normalizePath(window.location.pathname);
+      if (path === '/' || path === '/presubmits/main') return MAIN_STREAM;
+      const match = path.match(/^\/periodics\/([^/]+)$/);
+      if (match) {
+        const known = DEFAULT_STREAMS.find((s) => s.path === path);
+        return known || periodicStream(decodeURIComponent(match[1]));
+      }
+      return MAIN_STREAM;
+    }
+
+    let activeStream = inferStreamFromPath();
+
+    function isPeriodicStream() {
+      return !!activeStream && activeStream.job_type === 'periodic';
+    }
+
+    // applyStreamScope stamps job_type/branch onto any request param set so the
+    // backend answers only for the stream the URL points at.
+    function applyStreamScope(p) {
+      if (activeStream) {
+        p.set('job_type', activeStream.job_type);
+        p.set('branch', activeStream.branch);
+      }
+      return p;
+    }
+
+    function updatePlatformLabels(platforms) {
+      if (!platforms) return;
+      const sel = $('platformSel');
+      if (!sel) return;
+      const selected = sel.value;
+      for (const opt of sel.options) {
+        if (opt.value === 'all' || !platforms[opt.value]) continue;
+        const style = PLATFORM_STYLE[opt.value];
+        const name = style ? style.label : opt.value.toUpperCase();
+        opt.textContent = `${name} (${platforms[opt.value]})`;
+      }
+      sel.value = selected;
+    }
+
+    function streamHeader(stream) {
+      if (stream.job_type === 'periodic') {
+        const version = stream.version || String(stream.branch || '').replace(/^release-/, '');
+        const label = `OCP ${version} Periodics`;
+        return {
+          badge: `${stream.branch} · periodic`,
+          subtitle: `${label} (${stream.branch})`,
+          title: `HyperShift Lifecycle Performance — ${label}`
+        };
+      }
+      return {
+        badge: 'main · presubmit',
+        subtitle: 'v2 AWS, Azure, GCP & KubeVirt Presubmits (main)',
+        title: 'HyperShift Lifecycle Performance — Main Presubmits'
+      };
+    }
+
+    function syncMetricsLink() {
+      const link = $('openMetricsLink');
+      if (!link) return;
+      const url = new URL(link.getAttribute('href'), window.location.origin);
+      url.searchParams.delete('job_type');
+      url.searchParams.delete('branch');
+      applyStreamScope(url.searchParams);
+      link.setAttribute('href', `${url.pathname}?${url.searchParams.toString()}`);
+    }
+
+    // applyStreamMetadata refreshes every stream-dependent piece of chrome:
+    // header badge/subtitle, document title, platform option labels, the
+    // periodic-only PR panel rule, and the stream-scoped metrics export.
+    function applyStreamMetadata(stream) {
+      if (!stream) return;
+      const meta = streamHeader(stream);
+      const badge = $('streamBadge');
+      if (badge) badge.textContent = meta.badge;
+      const subtitle = $('streamSubtitle');
+      if (subtitle) subtitle.textContent = meta.subtitle;
+      document.title = meta.title;
+      updatePlatformLabels(stream.platforms);
+      syncMetricsLink();
+      const prPanel = $('prPanel');
+      if (prPanel) prPanel.hidden = stream.job_type === 'periodic';
+      if (stream.job_type === 'periodic' && currentPR !== null) {
+        currentPR = null;
+        if ($('prInput')) $('prInput').value = '';
+      }
+    }
+
+    function renderStreamNav(streams) {
+      const nav = $('streamNav');
+      if (!nav) return;
+      nav.innerHTML = '';
+      for (const stream of streams) {
+        const tab = document.createElement('a');
+        tab.className = 'stream-tab';
+        tab.href = stream.path;
+        tab.textContent = stream.label;
+        tab.title = stream.title || stream.label;
+        if (activeStream && stream.slug === activeStream.slug) {
+          tab.classList.add('active');
+          tab.setAttribute('aria-current', 'page');
+        }
+        nav.appendChild(tab);
+      }
+    }
+
+    // initStreamNav paints the fallback tabs immediately, then upgrades them
+    // from /api/v1/streams. A missing/broken endpoint must never hide the nav.
+    async function initStreamNav() {
+      renderStreamNav(DEFAULT_STREAMS);
+      try {
+        const data = await fetchJSON('/api/v1/streams');
+        const streams = Array.isArray(data && data.streams) ? data.streams : [];
+        if (!streams.length) return;
+        const currentPath = normalizePath(window.location.pathname);
+        const match = streams.find((s) => s.slug === activeStream.slug || s.path === currentPath);
+        if (match) {
+          activeStream = Object.assign({}, activeStream, match);
+          applyStreamMetadata(activeStream);
+        }
+        renderStreamNav(streams);
+      } catch (_) {
+        // Default tabs already rendered; the streams endpoint is optional chrome.
+      }
+    }
+
     // Default page size plus the rows-per-page choices offered by every pager.
     // Recent Scraped Prow Runs is paginated server-side (limit/offset), while
     // every other table is sliced client-side by the shared renderPagedTable
@@ -1317,7 +1543,7 @@
       p.set('days', $('daysSel').value);
       p.set('only_success', $('onlySuccessChk').checked ? 'true' : 'false');
       p.set('exclude_flapped', $('excludeFlappedChk').checked ? 'true' : 'false');
-      return p;
+      return applyStreamScope(p);
     }
 
     // Pass-rate is a reliability signal for EVERY attempt, so it ignores the
@@ -1336,11 +1562,14 @@
       p.set('days', $('daysSel').value);
       p.set('only_success', $('onlySuccessChk').checked ? 'true' : 'false');
       p.set('exclude_flapped', $('excludeFlappedChk').checked ? 'true' : 'false');
-      return p;
+      return applyStreamScope(p);
     }
 
     function syncUrl(params) {
       const p = new URLSearchParams(params || currentParams());
+      // The pathname already identifies the stream, so keep it out of the address bar.
+      p.delete('job_type');
+      p.delete('branch');
       if (currentPR) p.set('pr', String(currentPR));
       if (openRunID) p.set('run', String(openRunID));
       if (runsPage > 1) p.set('offset', String((runsPage - 1) * runsPageSize));
@@ -1475,7 +1704,7 @@
       const run = q.get('run');
       if (run) pendingRun = run;
       const pr = parseInt(q.get('pr'), 10);
-      if (Number.isInteger(pr) && pr > 0) {
+      if (!isPeriodicStream() && Number.isInteger(pr) && pr > 0) {
         currentPR = pr;
         $('prInput').value = pr;
       }
@@ -3376,7 +3605,7 @@
     }
 
     function selectPR(pr) {
-      if (!Number.isInteger(pr) || pr <= 0) return;
+      if (isPeriodicStream() || !Number.isInteger(pr) || pr <= 0) return;
       currentPR = pr;
       $('prInput').value = pr;
       syncUrl();
@@ -3898,8 +4127,10 @@
       if (glossaryModalEl && glossaryModalEl.classList.contains('open')) closeGlossary();
     });
 
+    applyStreamMetadata(activeStream);
     applyUrlParams();
     for (const id of FILTER_IDS) $(id).addEventListener('change', onFilterChange);
+    initStreamNav();
     refreshFiltered();
   </script>
 </body>

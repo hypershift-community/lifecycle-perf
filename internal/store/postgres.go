@@ -37,6 +37,9 @@ var migration005ScraperHeartbeatSQL string
 //go:embed migrations/006_prom_histograms.sql
 var migration006PromHistogramsSQL string
 
+//go:embed migrations/007_stream_filtering.sql
+var migration007StreamFilteringSQL string
+
 type migration struct {
 	name string
 	sql  string
@@ -50,6 +53,7 @@ var migrations = []migration{
 	{name: "004_sre_observability.sql", sql: migration004SREObservabilitySQL},
 	{name: "005_scraper_heartbeat.sql", sql: migration005ScraperHeartbeatSQL},
 	{name: "006_prom_histograms.sql", sql: migration006PromHistogramsSQL},
+	{name: "007_stream_filtering.sql", sql: migration007StreamFilteringSQL},
 }
 
 type PostgresStore struct {
@@ -527,6 +531,7 @@ func (s *PostgresStore) GetSummary(ctx context.Context, filter TrendFilter) (*Su
 	// without the other choices they need to render.
 	scope := &sqlFilter{}
 	scope.and("r.started_at >= NOW() - make_interval(days => ?)", days)
+	jobTypeBranchFilterSQL(scope, trendFilterValues(filter), "r")
 	if filter.OnlySuccess {
 		scope.and("r.result = 'SUCCESS'")
 	}
@@ -768,6 +773,8 @@ func (s *PostgresStore) GetSummary(ctx context.Context, filter TrendFilter) (*Su
 // set of predicate builders serves both.
 type filterValues struct {
 	Platform       string
+	JobType        string
+	Branch         string
 	JobName        string
 	Variant        string
 	ReleaseVersion string
@@ -780,6 +787,8 @@ type filterValues struct {
 func trendFilterValues(filter TrendFilter) filterValues {
 	return filterValues{
 		Platform:       filter.Platform,
+		JobType:        filter.JobType,
+		Branch:         filter.Branch,
 		JobName:        filter.JobName,
 		Variant:        filter.Variant,
 		ReleaseVersion: filter.ReleaseVersion,
@@ -793,6 +802,8 @@ func trendFilterValues(filter TrendFilter) filterValues {
 func runFilterValues(filter RunFilter) filterValues {
 	return filterValues{
 		Platform:       filter.Platform,
+		JobType:        filter.JobType,
+		Branch:         filter.Branch,
 		JobName:        filter.JobName,
 		Variant:        filter.Variant,
 		ReleaseVersion: filter.ReleaseVersion,
@@ -815,9 +826,21 @@ func runFilterSQL(f *sqlFilter, filter filterValues, runAlias string) {
 	if filter.JobName != "" && filter.JobName != "all" {
 		f.and(runAlias+".job_name = ?", filter.JobName)
 	}
+	jobTypeBranchFilterSQL(f, filter, runAlias)
 	runReleaseFilterSQL(f, filter, runAlias)
 	if filter.OnlySuccess {
 		f.and(runAlias + ".result = 'SUCCESS'")
+	}
+}
+
+// jobTypeBranchFilterSQL scopes runs to a dashboard stream: presubmit/main for
+// the presubmit view, periodic/release-<minor> for a periodic view.
+func jobTypeBranchFilterSQL(f *sqlFilter, filter filterValues, runAlias string) {
+	if filter.JobType != "" && filter.JobType != "all" {
+		f.and(runAlias+".job_type = ?", filter.JobType)
+	}
+	if filter.Branch != "" && filter.Branch != "all" {
+		f.and(runAlias+".branch = ?", filter.Branch)
 	}
 }
 
@@ -1181,6 +1204,7 @@ func buildRunFilterWhere(filter RunFilter) *sqlFilter {
 	if filter.JobName != "" && filter.JobName != "all" {
 		f.and("r.job_name = ?", filter.JobName)
 	}
+	jobTypeBranchFilterSQL(f, v, "r")
 	runVariantFilterSQL(f, v, "r")
 	runReleaseFilterSQL(f, v, "r")
 	if filter.OnlySuccess {
@@ -1626,7 +1650,13 @@ func (s *PostgresStore) GetBaselineStats(ctx context.Context, days int, excludeP
 		days = 30
 	}
 
-	clauses := []string{"r.started_at >= NOW() - make_interval(days => $1)"}
+	// PR-versus-main comparisons are only meaningful against main presubmits;
+	// periodic runs on release-* branches would pollute the baseline.
+	clauses := []string{
+		"r.started_at >= NOW() - make_interval(days => $1)",
+		"r.job_type = 'presubmit'",
+		"r.branch = 'main'",
+	}
 	args := []any{days}
 	argIdx := 2
 	if excludePR > 0 {
@@ -1984,6 +2014,7 @@ func phaseWaterfallFilterSQL(filter TrendFilter) *sqlFilter {
 	if filter.JobName != "" && filter.JobName != "all" {
 		f.and("v.job_name = ?", filter.JobName)
 	}
+	jobTypeBranchFilterSQL(f, trendFilterValues(filter), "v")
 	if filter.Variant != "" && filter.Variant != "all" {
 		f.and("v.variant = ?", filter.Variant)
 	}
@@ -2076,6 +2107,7 @@ func buildPromMetricsRunFilter(filter TrendFilter) *sqlFilter {
 	if filter.JobName != "" && filter.JobName != "all" {
 		f.and("r.job_name = ?", filter.JobName)
 	}
+	jobTypeBranchFilterSQL(f, trendFilterValues(filter), "r")
 	if filter.OnlySuccess {
 		f.and("r.result = 'SUCCESS'")
 	}

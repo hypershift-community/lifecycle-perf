@@ -33,6 +33,8 @@ type RunRecord struct {
 // TrendFilter filters dashboard queries.
 type TrendFilter struct {
 	Platform       string
+	JobType        string
+	Branch         string
 	JobName        string
 	Variant        string
 	ReleaseVersion string
@@ -45,6 +47,8 @@ type TrendFilter struct {
 // RunFilter filters the recent-runs listing.
 type RunFilter struct {
 	Platform       string
+	JobType        string
+	Branch         string
 	JobName        string
 	Variant        string
 	ReleaseVersion string

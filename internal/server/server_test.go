@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/config"
 	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/metrics"
 	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/prreport"
 	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/store"
@@ -718,6 +719,159 @@ func TestServesIndexHTML(t *testing.T) {
 	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
 		t.Errorf("Cache-Control = %q, want %q", got, "no-cache")
+	}
+}
+
+func TestStreamsEndpoint(t *testing.T) {
+	h := newTestServer(t, &fakeStore{})
+
+	rec := doRequest(t, h, http.MethodGet, "/api/v1/streams")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	got := decodeJSON[struct {
+		Streams []config.Stream `json:"streams"`
+	}](t, rec.Body.Bytes())
+	if len(got.Streams) != 3 {
+		t.Fatalf("streams = %+v, want main plus two periodic streams", got.Streams)
+	}
+	want := []struct {
+		slug    string
+		path    string
+		jobType string
+		branch  string
+		version string
+	}{
+		{"main-presubmits", "/", "presubmit", "main", ""},
+		{"periodic-5.2", "/periodics/5.2", "periodic", "release-5.2", "5.2"},
+		{"periodic-5.1", "/periodics/5.1", "periodic", "release-5.1", "5.1"},
+	}
+	for i, w := range want {
+		stream := got.Streams[i]
+		if stream.Slug != w.slug || stream.Path != w.path || stream.JobType != w.jobType ||
+			stream.Branch != w.branch || stream.Version != w.version {
+			t.Errorf("stream[%d] = %+v, want %+v", i, stream, w)
+		}
+	}
+	main := got.Streams[0]
+	if main.Label != "Main Presubmits" || main.Title != "Main Presubmits (main)" {
+		t.Errorf("main stream labels = %q / %q", main.Label, main.Title)
+	}
+	if got := main.Platforms["aws"]; got != "e2e-v2-aws" {
+		t.Errorf("main aws target = %q, want e2e-v2-aws", got)
+	}
+	if got := got.Streams[1].Platforms["kubevirt"]; got != "e2e-kubevirt-aws-ovn-csi" {
+		t.Errorf("5.2 kubevirt target = %q, want e2e-kubevirt-aws-ovn-csi", got)
+	}
+}
+
+func TestStreamsEndpointWithJobs(t *testing.T) {
+	jobs := []config.JobConfig{
+		{Name: "periodic-4.19-aws", Platform: "aws", Target: "e2e-v2-aws", JobType: "periodic", Branch: "release-4.19"},
+	}
+	h := New(&fakeStore{}, slog.New(slog.NewTextHandler(io.Discard, nil)), WithJobs(jobs))
+
+	rec := doRequest(t, h, http.MethodGet, "/api/v1/streams")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	got := decodeJSON[struct {
+		Streams []config.Stream `json:"streams"`
+	}](t, rec.Body.Bytes())
+	if len(got.Streams) != 1 || got.Streams[0].Slug != "periodic-4.19" {
+		t.Fatalf("streams = %+v, want only periodic-4.19", got.Streams)
+	}
+}
+
+func TestStreamFilterForwardedAcrossEndpoints(t *testing.T) {
+	const query = "?job_type=periodic&branch=release-5.2"
+
+	tests := []struct {
+		name       string
+		target     string
+		wantFilter store.TrendFilter
+		recorded   func(*fakeStore) store.TrendFilter
+	}{
+		{"summary", "/api/v1/summary" + query, store.TrendFilter{Days: 30, ExcludeFlapped: true, OnlySuccess: true}, func(f *fakeStore) store.TrendFilter { return f.summaryFilter }},
+		{"trends", "/api/v1/trends" + query, store.TrendFilter{Days: 30, ExcludeFlapped: true, OnlySuccess: true}, func(f *fakeStore) store.TrendFilter { return f.trendFilter }},
+		{"breakdown", "/api/v1/breakdown" + query, store.TrendFilter{Days: 30, ExcludeFlapped: true, OnlySuccess: true}, func(f *fakeStore) store.TrendFilter { return f.breakdownFilter }},
+		{"pod breakdown", "/api/v1/pods/breakdown" + query, store.TrendFilter{Days: 30, ExcludeFlapped: true, OnlySuccess: true}, func(f *fakeStore) store.TrendFilter { return f.podFilter }},
+		{"teardown", "/api/v1/teardown" + query, store.TrendFilter{Days: 30, ExcludeFlapped: true, OnlySuccess: true}, func(f *fakeStore) store.TrendFilter { return f.teardownFilter }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeStore{}
+			h := newTestServer(t, fake)
+			rec := doRequest(t, h, http.MethodGet, tc.target)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+			}
+			got := tc.recorded(fake)
+			if got.JobType != "periodic" || got.Branch != "release-5.2" {
+				t.Errorf("forwarded job_type/branch = %q/%q, want periodic/release-5.2", got.JobType, got.Branch)
+			}
+			got.JobType, got.Branch = "", ""
+			if got != tc.wantFilter {
+				t.Errorf("remaining filter = %+v, want %+v", got, tc.wantFilter)
+			}
+		})
+	}
+
+	t.Run("runs", func(t *testing.T) {
+		fake := &fakeStore{}
+		h := newTestServer(t, fake)
+		rec := doRequest(t, h, http.MethodGet, "/api/v1/runs"+query)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+		}
+		if fake.runsFilter.JobType != "periodic" || fake.runsFilter.Branch != "release-5.2" {
+			t.Errorf("runs filter = %+v, want periodic/release-5.2", fake.runsFilter)
+		}
+	})
+}
+
+func TestStreamRoutes(t *testing.T) {
+	h := newTestServer(t, &fakeStore{})
+
+	for _, target := range []string{"/presubmits/main", "/periodics/5.2", "/periodics/5.1"} {
+		t.Run(target, func(t *testing.T) {
+			rec := doRequest(t, h, http.MethodGet, target)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
+				t.Errorf("Cache-Control = %q, want no-cache", got)
+			}
+			if got := rec.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+				t.Errorf("Content-Type = %q, want text/html; charset=utf-8", got)
+			}
+			if !strings.Contains(rec.Body.String(), "HyperShift Lifecycle Performance") {
+				t.Error("body does not contain the index page title")
+			}
+		})
+	}
+
+	rec := doRequest(t, h, http.MethodGet, "/periodics/9.9")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+	got := decodeJSON[map[string]string](t, rec.Body.Bytes())
+	if got["error"] == "" {
+		t.Errorf("body = %v, want an error message", got)
+	}
+}
+
+func TestPeriodicRouteUsesConfiguredStreams(t *testing.T) {
+	jobs := []config.JobConfig{
+		{Name: "p-419-aws", Platform: "aws", Target: "e2e-v2-aws", JobType: "periodic", Branch: "release-4.19"},
+	}
+	h := New(&fakeStore{}, slog.New(slog.NewTextHandler(io.Discard, nil)), WithJobs(jobs))
+
+	if rec := doRequest(t, h, http.MethodGet, "/periodics/4.19"); rec.Code != http.StatusOK {
+		t.Errorf("/periodics/4.19 status = %d, want 200", rec.Code)
+	}
+	if rec := doRequest(t, h, http.MethodGet, "/periodics/5.2"); rec.Code != http.StatusNotFound {
+		t.Errorf("/periodics/5.2 status = %d, want 404 with only 4.19 configured", rec.Code)
 	}
 }
 

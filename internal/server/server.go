@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/config"
 	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/metrics"
 	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/openmetrics"
 	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/prreport"
@@ -37,12 +38,14 @@ type ReadStore interface {
 }
 
 type Server struct {
-	store   ReadStore
-	sre     store.SREStore
-	logger  *slog.Logger
-	mux     *http.ServeMux
-	metrics *metrics.Metrics
-	handler http.Handler
+	store     ReadStore
+	sre       store.SREStore
+	logger    *slog.Logger
+	mux       *http.ServeMux
+	metrics   *metrics.Metrics
+	handler   http.Handler
+	streams   []config.Stream
+	indexHTML []byte
 }
 
 // Option customizes a Server at construction time.
@@ -52,6 +55,12 @@ type Option func(*Server)
 // it the server serves no /metrics route and records no HTTP telemetry.
 func WithMetrics(m *metrics.Metrics) Option {
 	return func(s *Server) { s.metrics = m }
+}
+
+// WithJobs sets the scraped jobs whose (job type, branch) pairs define the
+// dashboard streams. Without it the server exposes config.DefaultJobs().
+func WithJobs(jobs []config.JobConfig) Option {
+	return func(s *Server) { s.streams = config.StreamsFromJobs(jobs) }
 }
 
 // New builds an HTTP server. Passing only the store and logger is the original
@@ -67,6 +76,9 @@ func New(st ReadStore, logger *slog.Logger, opts ...Option) *Server {
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if s.streams == nil {
+		s.streams = config.StreamsFromJobs(config.DefaultJobs())
 	}
 	s.routes()
 	s.handler = s.mux
@@ -108,6 +120,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/phases", s.handlePhases)
 	s.mux.HandleFunc("GET /api/v1/variants", s.handleVariants)
 	s.mux.HandleFunc("GET /api/v1/prommetrics", s.handlePromMetrics)
+	s.mux.HandleFunc("GET /api/v1/streams", s.handleStreams)
 	if s.metrics != nil {
 		s.mux.Handle("GET /metrics", s.metrics.Handler())
 	}
@@ -116,7 +129,44 @@ func (s *Server) routes() {
 	if err != nil {
 		panic(err)
 	}
+	index, err := fs.ReadFile(sub, "index.html")
+	if err != nil {
+		panic(err)
+	}
+	s.indexHTML = index
+
+	// The dashboard is one embedded SPA; these pretty URLs only choose the
+	// stream the client preselects, so they all render the same page.
+	s.mux.HandleFunc("GET /presubmits/main", s.handleAppIndex)
+	s.mux.HandleFunc("GET /periodics/{version}", s.handlePeriodicStream)
 	s.mux.Handle("GET /", noCache(http.FileServer(http.FS(sub))))
+}
+
+// handleStreams lists the dashboard streams derived from the configured jobs.
+func (s *Server) handleStreams(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"streams": nonNil(s.streams)})
+}
+
+// handleAppIndex serves the embedded single-page app for a stream route.
+func (s *Server) handleAppIndex(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if _, err := w.Write(s.indexHTML); err != nil {
+		s.logger.Error("writing index html", "err", err)
+	}
+}
+
+// handlePeriodicStream serves the app for a configured periodic stream and
+// 404s unknown versions so a typo never silently renders the wrong data.
+func (s *Server) handlePeriodicStream(w http.ResponseWriter, r *http.Request) {
+	version := r.PathValue("version")
+	for _, stream := range s.streams {
+		if stream.JobType == "periodic" && stream.Version == version {
+			s.handleAppIndex(w, r)
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "stream not found"})
 }
 
 // noCache forces browsers to revalidate static assets so a fresh deploy's
@@ -258,6 +308,8 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 
 	runs, total, err := s.store.ListRuns(r.Context(), store.RunFilter{
 		Platform:       f.Platform,
+		JobType:        f.JobType,
+		Branch:         f.Branch,
 		JobName:        f.JobName,
 		Variant:        f.Variant,
 		ReleaseVersion: f.ReleaseVersion,
@@ -525,6 +577,8 @@ func parseTrendFilter(r *http.Request) store.TrendFilter {
 	q := r.URL.Query()
 	return store.TrendFilter{
 		Platform:       q.Get("platform"),
+		JobType:        q.Get("job_type"),
+		Branch:         q.Get("branch"),
 		JobName:        q.Get("job"),
 		Variant:        q.Get("variant"),
 		ReleaseVersion: q.Get("release_version"),
