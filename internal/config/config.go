@@ -15,6 +15,9 @@ const (
 	// LayoutV1Dump is the legacy hypershift-dump layout: a single dump under
 	// artifacts/<target>/hypershift-dump/artifacts/.
 	LayoutV1Dump = "v1-dump"
+	// LayoutV1E2E is the legacy e2e layout: per-test-variant dumps under
+	// artifacts/<target>/<e2e_step>/artifacts/<variant>/.
+	LayoutV1E2E = "v1-e2e"
 )
 
 // JobConfig describes a single Prow CI job to scrape.
@@ -25,6 +28,9 @@ type JobConfig struct {
 	JobType  string `json:"job_type"` // "presubmit", "periodic"
 	Branch   string `json:"branch"`
 	Layout   string `json:"layout,omitempty"` // LayoutV2 (default) or LayoutV1Dump
+	// E2EStep names the ci-operator step directory that holds per-test
+	// artifacts for LayoutV1E2E jobs, e.g. "hypershift-aws-run-e2e-nested".
+	E2EStep string `json:"e2e_step,omitempty"`
 }
 
 // EffectiveLayout returns the job's artifact layout, defaulting to LayoutV2 so

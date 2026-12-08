@@ -356,16 +356,43 @@ type clusterPods struct {
 // variant would scatter unrelated builds across cosmetic variants.
 const defaultV1Variant = "default"
 
+// defaultClusterNamespace is the HostedCluster namespace used by v2 and
+// v1-dump builds; v1 e2e builds put clusters in a per-run e2e-clusters-<id>
+// namespace instead.
+const defaultClusterNamespace = "clusters"
+
+// variantScrape identifies one v1 e2e test variant directory and the variant
+// label its clusters and teardowns share.
+type variantScrape struct {
+	prefix  string
+	variant string
+}
+
 func (s *Scraper) scrapeBuild(ctx context.Context, job config.JobConfig, b gcs.BuildSummary) (buildResult, error) {
 	prefix := b.GCSPrefix()
 
 	var clusters []parser.ClusterTiming
 	var podSets []clusterPods
-	if job.EffectiveLayout() == config.LayoutV1Dump {
-		cs, ps := s.scrapeDumpDir(ctx, v1DumpDir(prefix, job.Target), defaultV1Variant)
+	var e2eVariants []variantScrape
+	switch job.EffectiveLayout() {
+	case config.LayoutV1Dump:
+		cs, ps := s.scrapeDumpDir(ctx, v1DumpDir(prefix, job.Target), defaultClusterNamespace, defaultV1Variant)
 		clusters = append(clusters, cs...)
 		podSets = append(podSets, ps...)
-	} else {
+	case config.LayoutV1E2E:
+		// Without the ci-operator step directory there is no artifact tree to
+		// scan; a misconfigured job must not fail the whole scrape cycle.
+		if job.E2EStep == "" {
+			return buildResult{}, nil
+		}
+		cs, ps, variants, err := s.scrapeV1E2EBuild(ctx, job, prefix)
+		if err != nil {
+			return buildResult{}, err
+		}
+		clusters = append(clusters, cs...)
+		podSets = append(podSets, ps...)
+		e2eVariants = append(e2eVariants, variants...)
+	default:
 		dumpBase := fmt.Sprintf("%s/artifacts/%s/dump/artifacts/", prefix, job.Target)
 		variantPrefixes, err := s.source.ListPrefixes(ctx, dumpBase)
 		if err != nil && !errors.Is(err, gcs.ErrNotFound) {
@@ -376,7 +403,7 @@ func (s *Scraper) scrapeBuild(ctx context.Context, job config.JobConfig, b gcs.B
 			if variant == "" {
 				continue
 			}
-			cs, ps := s.scrapeDumpDir(ctx, vp, variant)
+			cs, ps := s.scrapeDumpDir(ctx, vp, defaultClusterNamespace, variant)
 			clusters = append(clusters, cs...)
 			podSets = append(podSets, ps...)
 		}
@@ -413,11 +440,77 @@ func (s *Scraper) scrapeBuild(ctx context.Context, job config.JobConfig, b gcs.B
 
 	res := buildResult{clusters: len(clusters)}
 	res.podTimings = s.savePodTimings(ctx, job.Platform, b.ID, podSets)
-	res.teardowns = s.saveTeardownTimings(ctx, job, b.ID, prefix)
+	if job.EffectiveLayout() == config.LayoutV1E2E {
+		res.teardowns = s.saveV1E2ETeardowns(ctx, job, b.ID, e2eVariants)
+	} else {
+		res.teardowns = s.saveTeardownTimings(ctx, job, b.ID, prefix)
+	}
 
 	s.savePromObservations(ctx, b.ID, promMetricsObjectPaths(prefix, job.Target))
 
 	return res, nil
+}
+
+// scrapeV1E2EBuild scrapes every test variant of a legacy e2e build. Each
+// variant directory holds per-namespace dumps, and the variant dirs are also
+// returned so their destroy.log files can be parsed for teardowns.
+func (s *Scraper) scrapeV1E2EBuild(ctx context.Context, job config.JobConfig, prefix string) ([]parser.ClusterTiming, []clusterPods, []variantScrape, error) {
+	base := fmt.Sprintf("%s/artifacts/%s/%s/artifacts/", prefix, job.Target, job.E2EStep)
+	variantPrefixes, err := s.source.ListPrefixes(ctx, base)
+	if err != nil && !errors.Is(err, gcs.ErrNotFound) {
+		return nil, nil, nil, fmt.Errorf("list e2e variants (%s): %w", base, err)
+	}
+
+	var clusters []parser.ClusterTiming
+	var podSets []clusterPods
+	var variants []variantScrape
+	for _, vp := range variantPrefixes {
+		variant := parser.NormalizeVariant(vp)
+		if variant == "" {
+			continue
+		}
+		variants = append(variants, variantScrape{prefix: vp, variant: variant})
+		for _, hcNS := range s.v1E2EClusterNamespaces(ctx, vp) {
+			cs, ps := s.scrapeDumpDir(ctx, vp, hcNS, variant)
+			clusters = append(clusters, cs...)
+			podSets = append(podSets, ps...)
+		}
+	}
+	return clusters, podSets, variants, nil
+}
+
+// v1E2EClusterNamespaces returns the HostedCluster namespaces inside one v1
+// e2e variant directory. The same tree also holds per-cluster control-plane
+// namespaces and diagnostics namespaces, which must not be scraped as dumps.
+func (s *Scraper) v1E2EClusterNamespaces(ctx context.Context, variantPrefix string) []string {
+	prefix := variantPrefix + "namespaces/"
+	nsPrefixes, err := s.source.ListPrefixes(ctx, prefix)
+	if err != nil {
+		if !errors.Is(err, gcs.ErrNotFound) {
+			s.logger.Debug("list e2e namespaces failed", "prefix", prefix, "err", err)
+		}
+		return nil
+	}
+
+	var namespaces []string
+	for _, nsPrefix := range nsPrefixes {
+		ns := strings.Trim(strings.TrimPrefix(nsPrefix, prefix), "/")
+		if isV1E2EClusterNamespace(ns) {
+			namespaces = append(namespaces, ns)
+		}
+	}
+	return namespaces
+}
+
+// isV1E2EClusterNamespace reports whether ns is a v1 e2e HostedCluster
+// namespace. Real builds use e2e-clusters-<id>; per-cluster namespaces carry a
+// further "-<cluster>" segment and diagnostics dumps use other prefixes.
+func isV1E2EClusterNamespace(ns string) bool {
+	if ns == defaultClusterNamespace {
+		return true
+	}
+	return strings.HasPrefix(ns, "e2e-clusters-") &&
+		!strings.Contains(strings.TrimPrefix(ns, "e2e-clusters-"), "-")
 }
 
 // v1DumpDir returns the hypershift-dump directory a v1-dump job writes its
@@ -455,13 +548,16 @@ func nodePoolBelongsTo(raw []byte, objPath, clusterName string) bool {
 	return name == clusterName || strings.HasPrefix(name, clusterName+"-")
 }
 
-// scrapeDumpDir parses every HostedCluster found in dumpDir's
-// clusters/hypershift.openshift.io namespace, attaches the NodePools that
-// belong to each, and scrapes the matching control-plane pods. A missing or
-// unreadable directory yields no clusters: non-v2 jobs often carry no dump at
-// all, which must not fail the build scrape.
-func (s *Scraper) scrapeDumpDir(ctx context.Context, dumpDir, variant string) ([]parser.ClusterTiming, []clusterPods) {
-	resPrefix := dumpDir + "namespaces/clusters/hypershift.openshift.io/"
+// scrapeDumpDir parses every HostedCluster found in the hcNamespace under
+// dumpDir's namespaces/<hcNamespace>/hypershift.openshift.io tree, attaches the
+// NodePools that belong to each, and scrapes the matching control-plane pods. A
+// missing or unreadable directory yields no clusters: not every job carries a
+// dump, which must not fail the build scrape.
+func (s *Scraper) scrapeDumpDir(ctx context.Context, dumpDir, hcNamespace, variant string) ([]parser.ClusterTiming, []clusterPods) {
+	if hcNamespace == "" {
+		hcNamespace = defaultClusterNamespace
+	}
+	resPrefix := dumpDir + "namespaces/" + hcNamespace + "/hypershift.openshift.io/"
 	objects, err := s.source.ListObjects(ctx, resPrefix)
 	if errors.Is(err, gcs.ErrNotFound) {
 		s.logger.Debug("no cluster dump directory", "prefix", resPrefix)
@@ -509,7 +605,7 @@ func (s *Scraper) scrapeDumpDir(ctx context.Context, dumpDir, variant string) ([
 			}
 		}
 
-		if pods := s.scrapeControlPlanePods(ctx, dumpDir, ct); len(pods) > 0 {
+		if pods := s.scrapeControlPlanePods(ctx, dumpDir, hcNamespace, ct); len(pods) > 0 {
 			podSets = append(podSets, clusterPods{
 				variant:     ct.Variant,
 				clusterName: ct.ClusterName,
@@ -523,11 +619,16 @@ func (s *Scraper) scrapeDumpDir(ctx context.Context, dumpDir, variant string) ([
 }
 
 // controlPlanePodsPrefix returns the GCS prefix holding a HostedCluster's
-// control-plane pod YAMLs inside its cluster dump directory.
-func controlPlanePodsPrefix(dumpDir, clusterName string) string {
+// control-plane pod YAMLs inside its cluster dump directory. The control-plane
+// namespace is <hcNamespace>-<clusterName>; a v2/v1-dump cluster name that
+// already carries the prefix is used as-is.
+func controlPlanePodsPrefix(dumpDir, hcNamespace, clusterName string) string {
+	if hcNamespace == "" {
+		hcNamespace = defaultClusterNamespace
+	}
 	namespace := clusterName
-	if !strings.HasPrefix(namespace, "clusters-") {
-		namespace = "clusters-" + namespace
+	if !strings.HasPrefix(namespace, hcNamespace+"-") {
+		namespace = hcNamespace + "-" + namespace
 	}
 	return dumpDir + "namespaces/" + namespace + "/core/pods/"
 }
@@ -535,8 +636,8 @@ func controlPlanePodsPrefix(dumpDir, clusterName string) string {
 // scrapeControlPlanePods fetches the tracked control-plane pod YAMLs for one
 // cluster. Untracked pods and per-pod failures are skipped so a single bad
 // object never fails the build scrape.
-func (s *Scraper) scrapeControlPlanePods(ctx context.Context, dumpDir string, ct *parser.ClusterTiming) []parser.PodTiming {
-	prefix := controlPlanePodsPrefix(dumpDir, ct.ClusterName)
+func (s *Scraper) scrapeControlPlanePods(ctx context.Context, dumpDir, hcNamespace string, ct *parser.ClusterTiming) []parser.PodTiming {
+	prefix := controlPlanePodsPrefix(dumpDir, hcNamespace, ct.ClusterName)
 	objects, err := s.source.ListObjects(ctx, prefix)
 	if errors.Is(err, gcs.ErrNotFound) {
 		s.logger.Debug("no control-plane pod directory", "cluster", ct.ClusterName, "prefix", prefix)
@@ -671,6 +772,39 @@ func (s *Scraper) saveTeardownTimings(ctx context.Context, job config.JobConfig,
 		return 0
 	}
 	return len(timings)
+}
+
+// saveV1E2ETeardowns imports each v1 e2e test variant's destroy.log under its
+// variant directory, labelling the timings with that variant so they join back
+// to the scraped cluster rows. A variant without a log is expected (e.g. the
+// test never reached teardown) and must not fail the build scrape.
+func (s *Scraper) saveV1E2ETeardowns(ctx context.Context, job config.JobConfig, buildID string, variants []variantScrape) int {
+	var all []parser.TeardownTiming
+	for _, v := range variants {
+		objectPath := v.prefix + "destroy.log"
+		raw, err := s.source.FetchObject(ctx, objectPath)
+		if errors.Is(err, gcs.ErrNotFound) {
+			s.logger.Debug("no e2e variant destroy log", "build_id", buildID, "obj", objectPath)
+			continue
+		}
+		if err != nil {
+			s.logger.Debug("fetch e2e variant destroy log failed", "build_id", buildID, "obj", objectPath, "err", err)
+			continue
+		}
+		timings := parser.ParseDestroyGuestsLog(job.Platform, raw)
+		for i := range timings {
+			timings[i].Variant = v.variant
+		}
+		all = append(all, timings...)
+	}
+	if len(all) == 0 {
+		return 0
+	}
+	if err := s.store.SaveTeardownTimings(ctx, buildID, all); err != nil {
+		s.logger.Warn("save teardown timings failed", "build_id", buildID, "err", err)
+		return 0
+	}
+	return len(all)
 }
 
 // promMetricsObjectPaths returns the candidate GCS objects holding the

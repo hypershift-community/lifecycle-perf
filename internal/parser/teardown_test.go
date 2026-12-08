@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -392,6 +393,160 @@ status:
 			requireOptionalSeconds(t, "CloudResourcesDestroyedSec", gotCloud, tc.wantCloud)
 			requireOptionalSeconds(t, "HostedClusterDestroyedSec", gotHC, tc.wantHC)
 		})
+	}
+}
+
+func TestParseDestroyTimestamp(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		raw     string
+		want    time.Time
+		wantErr bool
+	}{
+		{
+			name: "RFC3339 string",
+			raw:  `"2026-12-02T14:03:00Z"`,
+			want: mustParseTime(t, "2026-12-02T14:03:00Z"),
+		},
+		{
+			name: "RFC3339Nano string",
+			raw:  `"2026-12-02T14:03:00.123456789Z"`,
+			want: time.Date(2026, 12, 2, 14, 3, 0, 123456789, time.UTC),
+		},
+		{
+			name: "Unix epoch float",
+			raw:  `1796733456.5`,
+			want: time.Unix(1796733456, 500000000).UTC(),
+		},
+		{
+			name: "Unix epoch integer",
+			raw:  `1796733456`,
+			want: time.Unix(1796733456, 0).UTC(),
+		},
+		{
+			name:    "non-timestamp string",
+			raw:     `"not-a-timestamp"`,
+			wantErr: true,
+		},
+		{
+			name:    "non-numeric JSON value",
+			raw:     `true`,
+			wantErr: true,
+		},
+		{
+			name:    "missing timestamp",
+			raw:     ``,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := parseDestroyTimestamp([]byte(tc.raw))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("parseDestroyTimestamp(%q) = %v, want error", tc.raw, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseDestroyTimestamp(%q) returned error: %v", tc.raw, err)
+			}
+			if !got.Equal(tc.want) {
+				t.Errorf("parseDestroyTimestamp(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestParseDestroyGuestsLogV1E2EZapTimestamps covers the legacy e2e layout,
+// whose destroy.log timestamps are Unix epoch float64s and whose HostedClusters
+// live in e2e-clusters-<id> namespaces.
+func TestParseDestroyGuestsLogV1E2EZapTimestamps(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		platform      string
+		raw           string
+		wantCluster   string
+		wantVariant   string
+		wantStartedAt time.Time
+		wantHC        float64
+		wantInfra     float64
+		wantTotal     float64
+		wantSucceeded bool
+	}{
+		{
+			name:     "aws v1 e2e",
+			platform: "aws",
+			raw: `{"level":"info","ts":1796733456.665302,"msg":"Found hosted cluster","namespace":"e2e-clusters-d6drn","name":"create-cluster-xvw9t"}
+{"level":"info","ts":1796733460.665302,"msg":"Deleting hosted cluster","namespace":"e2e-clusters-d6drn","name":"create-cluster-xvw9t"}
+{"level":"info","ts":1796733800.665302,"msg":"Destroying infrastructure","infraID":"create-cluster-xvw9t"}
+{"level":"info","ts":1796733900.665302,"msg":"Successfully destroyed cluster and infrastructure","namespace":"e2e-clusters-d6drn","name":"create-cluster-xvw9t","infraID":"create-cluster-xvw9t"}`,
+			wantCluster:   "create-cluster-xvw9t",
+			wantVariant:   "create-cluster-xvw9t",
+			wantStartedAt: time.Unix(1796733456, 665302000).UTC(),
+			wantHC:        344,
+			wantInfra:     100,
+			wantTotal:     444,
+			wantSucceeded: true,
+		},
+		{
+			name:     "azure v1 e2e real 4.21 e2e-aks log",
+			platform: "azure",
+			raw: `{"ts":1796735879.3050342,"msg":"Found hosted cluster","namespace":"e2e-clusters-q5dqg","name":"create-cluster-nlbc4"}
+{"ts":1796736109.4446247,"msg":"Deleted role assignment","scope":"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/create-cluster-nlbc4-create-cluster-nlbc4/providers/Microsoft.Authorization/roleAssignments/abc"}
+{"ts":1796736142.6673787,"msg":"Successfully cleaned up all role assignments","infraID":"create-cluster-nlbc4"}
+{"ts":1796736142.667981,"msg":"Deleting main resource group","resource-group":"create-cluster-nlbc4-create-cluster-nlbc4"}
+{"ts":1796736419.7430193,"msg":"Successfully destroyed cluster and infrastructure","namespace":"e2e-clusters-q5dqg","name":"create-cluster-nlbc4","infraID":"create-cluster-nlbc4"}`,
+			wantCluster:   "create-cluster-nlbc4",
+			wantVariant:   "create-cluster-nlbc4",
+			wantStartedAt: time.Unix(1796735879, 305034000).UTC(),
+			wantHC:        230.1395905,
+			wantInfra:     310.2983947,
+			wantTotal:     540.4379852,
+			wantSucceeded: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ParseDestroyGuestsLog(tc.platform, []byte(tc.raw))
+			if len(got) != 1 {
+				t.Fatalf("got %d teardown timings, want 1: %+v", len(got), got)
+			}
+			timing := got[0]
+			if timing.ClusterName != tc.wantCluster || timing.Variant != tc.wantVariant || timing.Platform != tc.platform {
+				t.Errorf("identity = (cluster=%q, variant=%q, platform=%q), want (%q, %q, %q)",
+					timing.ClusterName, timing.Variant, timing.Platform, tc.wantCluster, tc.wantVariant, tc.platform)
+			}
+			if diff := timing.StartedAt.Sub(tc.wantStartedAt); diff < -time.Microsecond || diff > time.Microsecond {
+				t.Errorf("StartedAt = %v, want %v", timing.StartedAt, tc.wantStartedAt)
+			}
+			requireSecondsNear(t, "HCDestroySec", timing.HCDestroySec, tc.wantHC)
+			requireSecondsNear(t, "InfraDestroySec", timing.InfraDestroySec, tc.wantInfra)
+			requireSecondsNear(t, "TotalDestroySec", timing.TotalDestroySec, tc.wantTotal)
+			if timing.Succeeded != tc.wantSucceeded {
+				t.Errorf("Succeeded = %v, want %v", timing.Succeeded, tc.wantSucceeded)
+			}
+		})
+	}
+}
+
+// requireSecondsNear tolerates the sub-microsecond rounding that zap epoch
+// float64 timestamps pick up at 2026 magnitudes.
+func requireSecondsNear(t *testing.T, label string, got *float64, want float64) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("%s = nil, want %v", label, want)
+	}
+	if math.Abs(*got-want) > 1e-6 {
+		t.Errorf("%s = %v, want %v", label, *got, want)
 	}
 }
 

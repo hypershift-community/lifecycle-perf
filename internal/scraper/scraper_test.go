@@ -1166,7 +1166,14 @@ func addPodArtifacts(src *fakeArtifactSource, prefix, target, dumpDir, clusterNa
 // addPodArtifactsIn registers control-plane pod YAMLs directly inside a dump
 // directory that already ends in "/".
 func addPodArtifactsIn(src *fakeArtifactSource, dumpDir, clusterName string, podYAMLs map[string]string) {
-	podPrefix := dumpDir + "namespaces/clusters-" + clusterName + "/core/pods/"
+	addPodArtifactsInNamespace(src, dumpDir, "clusters-"+clusterName, podYAMLs)
+}
+
+// addPodArtifactsInNamespace registers control-plane pod YAMLs under an explicit
+// control-plane namespace: clusters-<name> for v2/v1-dump builds and
+// e2e-clusters-<id>-<name> for legacy e2e builds.
+func addPodArtifactsInNamespace(src *fakeArtifactSource, dumpDir, podNamespace string, podYAMLs map[string]string) {
+	podPrefix := dumpDir + "namespaces/" + podNamespace + "/core/pods/"
 	for name, raw := range podYAMLs {
 		obj := podPrefix + name + ".yaml"
 		src.objects[podPrefix] = append(src.objects[podPrefix], obj)
@@ -2065,5 +2072,176 @@ func TestScrapeJobGCPV2LayoutDefaultsFromEmptyLayout(t *testing.T) {
 	}
 	if td := st.teardownsSnapshot()[buildID]; len(td) != 1 || td[0].Variant != "public" {
 		t.Errorf("teardowns = %+v, want one under variant public", td)
+	}
+}
+
+var testV1E2EJob = config.JobConfig{
+	Name:     "periodic-ci-openshift-hypershift-release-4.21-periodics-e2e-aks",
+	Platform: "azure",
+	Target:   "e2e-aks",
+	JobType:  "periodic",
+	Branch:   "release-4.21",
+	Layout:   config.LayoutV1E2E,
+	E2EStep:  "hypershift-azure-run-e2e",
+}
+
+// v1E2EVariantFixture describes one test variant directory in a legacy e2e
+// build.
+type v1E2EVariantFixture struct {
+	dir         string // e.g. "TestCreateCluster"
+	namespace   string // HostedCluster namespace, e.g. "e2e-clusters-d6drn"
+	clusterName string // e.g. "create-cluster-xvw9t"
+}
+
+// addV1E2EBuildArtifacts registers a legacy e2e build's per-variant dumps. Each
+// variant holds its HostedCluster/NodePool in an e2e-clusters-<id> namespace and
+// its control-plane pods in the matching e2e-clusters-<id>-<cluster> namespace.
+// A sibling azure-diagnostics namespace carries cluster-shaped YAMLs that must
+// never be scraped as a test variant's dump.
+func addV1E2EBuildArtifacts(src *fakeArtifactSource, prefix string, job config.JobConfig, variants []v1E2EVariantFixture, pods map[string]string) {
+	base := fmt.Sprintf("%s/artifacts/%s/%s/artifacts/", prefix, job.Target, job.E2EStep)
+	for _, v := range variants {
+		variantPrefix := base + v.dir + "/"
+		src.prefixes[base] = append(src.prefixes[base], variantPrefix)
+
+		nsBase := variantPrefix + "namespaces/"
+		src.prefixes[nsBase] = append(src.prefixes[nsBase],
+			nsBase+v.namespace+"/",
+			nsBase+v.namespace+"-"+v.clusterName+"/",
+			nsBase+"azure-diagnostics-123/",
+		)
+
+		resPrefix := nsBase + v.namespace + "/hypershift.openshift.io/"
+		hcObj := resPrefix + "clusters/hostedclusters/hypershift.openshift.io/" + v.clusterName + ".yaml"
+		npObj := resPrefix + "clusters/nodepools/hypershift.openshift.io/" + v.clusterName + ".yaml"
+		src.objects[resPrefix] = append(src.objects[resPrefix], hcObj, npObj)
+		src.objectData[hcObj] = hostedClusterYAMLPlatform(v.clusterName, "Azure")
+		src.objectData[npObj] = nodePoolYAML(v.clusterName)
+
+		diagPrefix := nsBase + "azure-diagnostics-123/hypershift.openshift.io/"
+		diagObj := diagPrefix + "clusters/hostedclusters/hypershift.openshift.io/diagnostics-only.yaml"
+		src.objects[diagPrefix] = append(src.objects[diagPrefix], diagObj)
+		src.objectData[diagObj] = hostedClusterYAMLPlatform("diagnostics-only", "Azure")
+
+		addPodArtifactsInNamespace(src, variantPrefix, v.namespace+"-"+v.clusterName, pods)
+	}
+}
+
+func TestScrapeJobV1E2ELayout(t *testing.T) {
+	const buildID = "build-v1e2e-aks"
+	job := testV1E2EJob
+	variants := []v1E2EVariantFixture{
+		{dir: "TestCreateCluster", namespace: "e2e-clusters-d6drn", clusterName: "create-cluster-xvw9t"},
+		{dir: "TestAutoscaling", namespace: "e2e-clusters-k2m4p", clusterName: "autoscaling-zk8pq"},
+	}
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuildForJob(job, buildID)}
+	prefix := gcsPrefixForJob(job, buildID)
+	addV1E2EBuildArtifacts(src, prefix, job, variants, map[string]string{
+		"kube-apiserver-abc": podYAML("kube-apiserver-abc"),
+		"etcd-0":             podYAML("etcd-0"),
+	})
+
+	base := fmt.Sprintf("%s/artifacts/%s/%s/artifacts/", prefix, job.Target, job.E2EStep)
+	src.objectData[base+"TestCreateCluster/destroy.log"] = []byte(strings.Join([]string{
+		`{"ts":1796735879.3050342,"msg":"Found hosted cluster","namespace":"e2e-clusters-d6drn","name":"create-cluster-xvw9t"}`,
+		`{"ts":1796736109.4446247,"msg":"Deleted role assignment","scope":"/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/create-cluster-xvw9t-create-cluster-xvw9t/providers/Microsoft.Authorization/roleAssignments/abc"}`,
+		`{"ts":1796736419.7430193,"msg":"Successfully destroyed cluster and infrastructure","namespace":"e2e-clusters-d6drn","name":"create-cluster-xvw9t","infraID":"create-cluster-xvw9t"}`,
+	}, "\n"))
+	src.objectData[base+"TestAutoscaling/destroy.log"] = []byte(strings.Join([]string{
+		`{"ts":1796737000.5,"msg":"Found hosted cluster","namespace":"e2e-clusters-k2m4p","name":"autoscaling-zk8pq"}`,
+		`{"ts":1796737300.5,"msg":"Successfully destroyed cluster and infrastructure","namespace":"e2e-clusters-k2m4p","name":"autoscaling-zk8pq","infraID":"autoscaling-zk8pq"}`,
+	}, "\n"))
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), job)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Scraped=1 Failed=0", stats)
+	}
+	if stats.Clusters != 2 || stats.PodTimings != 4 || stats.Teardowns != 2 {
+		t.Errorf("stats = %+v, want Clusters=2 PodTimings=4 Teardowns=2", stats)
+	}
+
+	runs, clustersByBuild := st.snapshot()
+	rec, ok := runs[buildID]
+	if !ok {
+		t.Fatalf("no run saved for build %s", buildID)
+	}
+	if rec.Platform != "azure" || rec.ClusterCount != 2 {
+		t.Errorf("run platform/count = %q/%d, want azure/2", rec.Platform, rec.ClusterCount)
+	}
+
+	clustersByVariant := make(map[string]parser.ClusterTiming, len(clustersByBuild[buildID]))
+	for _, ct := range clustersByBuild[buildID] {
+		clustersByVariant[ct.Variant] = ct
+	}
+	for _, v := range variants {
+		ct, ok := clustersByVariant[v.dir]
+		if !ok {
+			t.Errorf("missing cluster for variant %q; got variants %v", v.dir, clustersByVariant)
+			continue
+		}
+		if ct.ClusterName != v.clusterName {
+			t.Errorf("variant %q cluster = %q, want %q", v.dir, ct.ClusterName, v.clusterName)
+		}
+	}
+
+	podsByVariant := make(map[string]savedPodTimings, len(variants))
+	for _, pt := range st.podTimingsSnapshot() {
+		podsByVariant[pt.variant] = pt
+	}
+	for _, v := range variants {
+		pt, ok := podsByVariant[v.dir]
+		if !ok {
+			t.Errorf("missing pod timings for variant %q; got %+v", v.dir, podsByVariant)
+			continue
+		}
+		if pt.clusterName != v.clusterName || len(pt.pods) != 2 {
+			t.Errorf("variant %q pod timings = cluster %q with %d pods, want %q with 2",
+				v.dir, pt.clusterName, len(pt.pods), v.clusterName)
+		}
+	}
+
+	teardownsByVariant := make(map[string]parser.TeardownTiming, len(variants))
+	for _, td := range st.teardownsSnapshot()[buildID] {
+		teardownsByVariant[td.Variant] = td
+	}
+	for _, v := range variants {
+		td, ok := teardownsByVariant[v.dir]
+		if !ok {
+			t.Errorf("missing teardown for variant %q; got %+v", v.dir, teardownsByVariant)
+			continue
+		}
+		if td.ClusterName != v.clusterName || !td.Succeeded {
+			t.Errorf("variant %q teardown = cluster %q succeeded %v, want %q succeeded", v.dir, td.ClusterName, td.Succeeded, v.clusterName)
+		}
+		if td.StartedAt.IsZero() || td.TotalDestroySec == nil {
+			t.Errorf("variant %q teardown missing timing data: %+v", v.dir, td)
+		}
+	}
+}
+
+func TestScrapeJobV1E2EMissingE2EStep(t *testing.T) {
+	const buildID = "build-v1e2e-no-step"
+	job := testV1E2EJob
+	job.E2EStep = ""
+
+	src := newFakeArtifactSource()
+	src.builds = []gcs.BuildSummary{testBuildForJob(job, buildID)}
+	st := newFakeRunStore()
+
+	stats, err := New(src, st, testConfig(), testLogger()).ScrapeJob(context.Background(), job)
+	if err != nil {
+		t.Fatalf("ScrapeJob returned error without an e2e step: %v", err)
+	}
+	if stats.Scraped != 1 || stats.Clusters != 0 || stats.Failed != 0 {
+		t.Errorf("stats = %+v, want Scraped=1 Clusters=0 Failed=0", stats)
+	}
+	if calls := src.prefixCallsSnapshot(); len(calls) != 0 {
+		t.Errorf("ListPrefixes calls = %v, want none without an e2e step", calls)
 	}
 }

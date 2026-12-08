@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -41,20 +43,46 @@ const (
 // destroyLogLine is the subset of a structured `hypershift destroy cluster` log
 // line needed to reconstruct teardown timings.
 type destroyLogLine struct {
-	Ts            string `json:"ts"`
-	Msg           string `json:"msg"`
-	Namespace     string `json:"namespace"`
-	Name          string `json:"name"`
-	InfraID       string `json:"infraID"`
-	ResourceGroup string `json:"resource-group"`
-	Scope         string `json:"scope"`
+	Ts            json.RawMessage `json:"ts"`
+	Msg           string          `json:"msg"`
+	Namespace     string          `json:"namespace"`
+	Name          string          `json:"name"`
+	InfraID       string          `json:"infraID"`
+	ResourceGroup string          `json:"resource-group"`
+	Scope         string          `json:"scope"`
+}
+
+// parseDestroyTimestamp decodes a zap timestamp, which is RFC3339 (or
+// RFC3339Nano) in v2 logs but a Unix epoch float64 in the legacy v1 e2e logs.
+func parseDestroyTimestamp(raw json.RawMessage) (time.Time, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return time.Time{}, errors.New("missing timestamp")
+	}
+	if raw[0] == '"' {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return time.Time{}, err
+		}
+		return time.Parse(time.RFC3339Nano, value)
+	}
+	var seconds float64
+	if err := json.Unmarshal(raw, &seconds); err != nil {
+		return time.Time{}, err
+	}
+	if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 {
+		return time.Time{}, errors.New("invalid unix timestamp")
+	}
+	whole := math.Floor(seconds)
+	return time.Unix(int64(whole), int64(math.Round((seconds-whole)*1e9))).UTC(), nil
 }
 
 // clusterName returns the cluster the line belongs to, preferring the
 // HostedCluster name over its infrastructure ID. Azure resource-group lines do
-// not carry either field and are resolved separately.
+// not carry either field and are resolved separately. v1 e2e logs name the
+// HostedCluster namespace e2e-clusters-<id> instead of clusters.
 func (l destroyLogLine) clusterName() string {
-	if l.Name != "" && (l.Namespace == "clusters" || isStartMessage(l.Msg) || isCompleteMessage(l.Msg)) {
+	if l.Name != "" && (l.Namespace == "clusters" || strings.HasPrefix(l.Namespace, "e2e-clusters-") ||
+		isStartMessage(l.Msg) || isCompleteMessage(l.Msg)) {
 		return l.Name
 	}
 	if l.InfraID != "" {
@@ -119,7 +147,7 @@ func ParseDestroyGuestsLog(platform string, raw []byte) []TeardownTiming {
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			continue
 		}
-		ts, err := time.Parse(time.RFC3339, entry.Ts)
+		ts, err := parseDestroyTimestamp(entry.Ts)
 		if err != nil {
 			continue
 		}
@@ -143,7 +171,12 @@ func ParseDestroyGuestsLog(platform string, raw []byte) []TeardownTiming {
 				ensureTeardownState(states, name).recordInfraStart(ts)
 			}
 		case isAzureInfraStartMessage(entry.Msg) && (p == "azure" || p == ""):
-			if rg := azureResourceGroup(entry); rg != "" {
+			// Lines carrying an infraID or HostedCluster name attribute
+			// directly; role-assignment and resource-group lines only name the
+			// resource group and are resolved once the cluster is known.
+			if name != "" {
+				ensureTeardownState(states, name).recordInfraStart(ts)
+			} else if rg := azureResourceGroup(entry); rg != "" {
 				azureEvents = append(azureEvents, azureInfraEvent{ts: ts, rg: rg})
 			}
 		}
