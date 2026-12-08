@@ -549,6 +549,11 @@ func (s *Scraper) scrapeControlPlanePods(ctx context.Context, dumpDir string, ct
 
 	var pods []parser.PodTiming
 	for _, obj := range objects {
+		// Only inspect direct pod YAML files under core/pods/, never nested
+		// subdirectories like core/pods/logs/.
+		if strings.Contains(strings.TrimPrefix(obj, prefix), "/") {
+			continue
+		}
 		if !parser.IsTrackedControlPlanePod(obj) {
 			continue
 		}

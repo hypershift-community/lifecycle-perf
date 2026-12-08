@@ -105,9 +105,13 @@ var benignContainerReasons = map[string]bool{
 }
 
 // IsTrackedControlPlanePod reports whether the pod YAML at objectPath belongs to
-// a curated HyperShift control-plane component. It inspects the basename only,
-// letting the scraper avoid fetching the many non-critical pods in a dump.
+// a curated HyperShift control-plane component. It requires a ".yaml" suffix and
+// inspects the basename only, letting the scraper skip container logs under
+// core/pods/logs/*.log as well as non-critical pods in a dump.
 func IsTrackedControlPlanePod(objectPath string) bool {
+	if !strings.HasSuffix(objectPath, ".yaml") {
+		return false
+	}
 	name := strings.TrimSuffix(filepath.Base(objectPath), ".yaml")
 	for _, component := range trackedControlPlaneComponents {
 		if name == component || strings.HasPrefix(name, component+"-") {

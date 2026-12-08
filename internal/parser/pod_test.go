@@ -53,6 +53,16 @@ func TestIsTrackedControlPlanePod(t *testing.T) {
 			path: "my-etcd-backup-job-123.yaml",
 			want: false,
 		},
+		{
+			name: "tracked component container log under pods/logs is skipped",
+			path: "hypershift-dump/artifacts/namespaces/clusters-936867c5e1a429184fd5/core/pods/logs/kube-apiserver-654bbc5775-mhbcm-audit-logs.log",
+			want: false,
+		},
+		{
+			name: "tracked component previous container log is skipped",
+			path: "dump/artifacts/public-114c483186/namespaces/clusters-public/core/pods/logs/etcd-0-etcd-previous.log",
+			want: false,
+		},
 	}
 
 	for _, tc := range cases {
