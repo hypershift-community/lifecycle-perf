@@ -48,6 +48,30 @@ type Stream struct {
 	Branch    string            `json:"branch"`
 	Version   string            `json:"version,omitempty"`
 	Platforms map[string]string `json:"platforms,omitempty"`
+	Jobs      []StreamJob       `json:"jobs,omitempty"`
+}
+
+// StreamJob is the compact per-job view the dashboard's Source Jobs strip
+// renders: just enough to label a filter pill and link out to Prow history.
+type StreamJob struct {
+	Name       string `json:"name"`
+	Platform   string `json:"platform"`
+	Target     string `json:"target"`
+	Layout     string `json:"layout"`
+	HistoryURL string `json:"history_url"`
+}
+
+// prowJobHistoryBase is the Prow job-history browser prefix shared by every
+// job; only the trailing path differs between periodic and presubmit jobs.
+const prowJobHistoryBase = "https://prow.ci.openshift.org/job-history/gs/test-platform-results"
+
+// jobHistoryURL points at the job's Prow history page. Periodics live under
+// logs/, while presubmits (the default) live under the pr-logs directory.
+func jobHistoryURL(job JobConfig) string {
+	if job.JobType == "periodic" {
+		return prowJobHistoryBase + "/logs/" + job.Name
+	}
+	return prowJobHistoryBase + "/pr-logs/directory/" + job.Name
 }
 
 // periodicJobsForVersion returns the release-<version> periodic e2e jobs for
@@ -143,6 +167,7 @@ func StreamsFromJobs(jobs []JobConfig) []Stream {
 		key := job.JobType + "/" + job.Branch
 		if i, ok := index[key]; ok {
 			streams[i].Platforms[job.Platform] = job.Target
+			streams[i].Jobs = append(streams[i].Jobs, streamJobFor(job))
 			continue
 		}
 		stream, ok := streamForJob(job)
@@ -150,10 +175,22 @@ func StreamsFromJobs(jobs []JobConfig) []Stream {
 			continue
 		}
 		stream.Platforms = map[string]string{job.Platform: job.Target}
+		stream.Jobs = []StreamJob{streamJobFor(job)}
 		index[key] = len(streams)
 		streams = append(streams, stream)
 	}
 	return streams
+}
+
+// streamJobFor projects one scraped job config onto its Source Jobs entry.
+func streamJobFor(job JobConfig) StreamJob {
+	return StreamJob{
+		Name:       job.Name,
+		Platform:   job.Platform,
+		Target:     job.Target,
+		Layout:     job.EffectiveLayout(),
+		HistoryURL: jobHistoryURL(job),
+	}
 }
 
 // DefaultStreams derives the streams for DefaultJobs.

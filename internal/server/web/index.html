@@ -109,6 +109,79 @@
       padding: 14px 16px;
       margin-bottom: 20px;
     }
+    .source-jobs {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+    }
+    .source-jobs[hidden] { display: none; }
+    .source-jobs-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      font-weight: 600;
+      margin-right: 4px;
+    }
+    .source-job-pill {
+      display: inline-flex;
+      align-items: center;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      font-size: 0.76rem;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .source-job-pill.active {
+      border-color: var(--pill-color, var(--accent));
+      background: rgba(99, 102, 241, 0.12);
+    }
+    .source-job-filter {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 380px;
+      padding: 5px 10px;
+      border: 0;
+      background: none;
+      color: var(--text);
+      font: inherit;
+      cursor: pointer;
+    }
+    .source-job-filter:hover { background: rgba(255, 255, 255, 0.04); }
+    .source-job-dot {
+      flex: none;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+    }
+    .source-job-platform { font-weight: 600; }
+    .source-job-name {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.72rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .source-job-link {
+      display: inline-flex;
+      align-items: center;
+      align-self: stretch;
+      padding: 0 9px;
+      border-left: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.8rem;
+      text-decoration: none;
+    }
+    .source-job-link:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
     .field { display: flex; flex-direction: column; gap: 4px; }
     .field label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
     select, input[type="checkbox"] { font-family: inherit; }
@@ -605,6 +678,8 @@
       </div>
     </section>
 
+    <section class="source-jobs" id="sourceJobs" aria-label="Scraped Prow jobs" hidden></section>
+
     <section class="cards" id="kpiCards"></section>
 
     <section class="panel" style="margin-bottom:20px;">
@@ -1023,6 +1098,32 @@
       };
     }
 
+    // streamJobs mirrors the backend's Stream.Jobs so the Source Jobs strip
+    // paints immediately, then upgrades from /api/v1/streams in place.
+    function streamJobs(jobType, branch) {
+      const periodic = jobType === 'periodic';
+      const prefix = periodic
+        ? `periodic-ci-openshift-hypershift-${branch}-periodics-`
+        : `pull-ci-openshift-hypershift-${branch}-`;
+      const specs = [
+        ['aws', 'e2e-v2-aws', 'v2'],
+        ['azure', 'e2e-v2-azure-self-managed', 'v2'],
+        ['gcp', 'e2e-v2-gke', 'v2'],
+        ['kubevirt', periodic ? KUBEVIRT_JOB.periodic : KUBEVIRT_JOB.presubmit, 'v1-dump']
+      ];
+      const dir = periodic ? 'logs' : 'pr-logs/directory';
+      return specs.map(([platform, target, layout]) => {
+        const name = prefix + target;
+        return {
+          name,
+          platform,
+          target,
+          layout,
+          history_url: `https://prow.ci.openshift.org/job-history/gs/test-platform-results/${dir}/${name}`
+        };
+      });
+    }
+
     function periodicStream(version) {
       return {
         slug: `periodic-${version}`,
@@ -1032,7 +1133,8 @@
         job_type: 'periodic',
         branch: `release-${version}`,
         version,
-        platforms: streamPlatforms(KUBEVIRT_JOB.periodic)
+        platforms: streamPlatforms(KUBEVIRT_JOB.periodic),
+        jobs: streamJobs('periodic', `release-${version}`)
       };
     }
 
@@ -1043,7 +1145,8 @@
       title: 'Main Presubmits (main)',
       job_type: 'presubmit',
       branch: 'main',
-      platforms: streamPlatforms(KUBEVIRT_JOB.presubmit)
+      platforms: streamPlatforms(KUBEVIRT_JOB.presubmit),
+      jobs: streamJobs('presubmit', 'main')
     };
 
     const DEFAULT_STREAMS = [MAIN_STREAM, periodicStream('5.2'), periodicStream('5.1')];
@@ -1094,6 +1197,88 @@
       sel.value = selected;
     }
 
+    // renderSourceJobs paints the compact strip of Prow CI jobs feeding the
+    // active stream: one pill per job, sorted by platform, that toggles the
+    // Prow Job filter, plus a link out to that job's Prow history.
+    function renderSourceJobs(stream) {
+      const strip = $('sourceJobs');
+      if (!strip) return;
+      const jobs = Array.isArray(stream && stream.jobs) ? stream.jobs.slice() : [];
+      if (!jobs.length) {
+        strip.innerHTML = '';
+        strip.hidden = true;
+        return;
+      }
+      jobs.sort((a, b) => comparePlatforms(a.platform, b.platform));
+      const pills = jobs.map((job) => {
+        const style = PLATFORM_STYLE[normalizePlatform(job.platform)];
+        const color = style ? style.color : platformRGBA(job.platform, 0.82);
+        const label = style ? style.label : String(job.platform || '').toUpperCase();
+        const name = escapeHtml(job.name);
+        return `<span class="source-job-pill" data-job="${name}" style="--pill-color:${color}">
+          <button type="button" class="source-job-filter" title="Filter dashboard to ${name}">
+            <span class="source-job-dot" style="background:${color}"></span>
+            <span class="source-job-platform">${escapeHtml(label)}</span>
+            <span class="source-job-name">${name}</span>
+          </button>
+          <a class="source-job-link" href="${escapeHtml(job.history_url)}" target="_blank" rel="noopener" title="Open Prow job history" aria-label="Open Prow job history for ${name}">↗</a>
+        </span>`;
+      }).join('');
+      strip.innerHTML = `<span class="source-jobs-label">Source Jobs</span>${pills}`;
+      strip.hidden = false;
+      syncSourceJobsActive();
+    }
+
+    // syncSourceJobsActive mirrors the Prow Job dropdown onto the pills so the
+    // active job stands out wherever the filter value changes.
+    function syncSourceJobsActive() {
+      const strip = $('sourceJobs');
+      const sel = $('jobFilter');
+      if (!strip || !sel) return;
+      for (const pill of strip.querySelectorAll('.source-job-pill')) {
+        const active = pill.getAttribute('data-job') === sel.value;
+        pill.classList.toggle('active', active);
+        const filter = pill.querySelector('.source-job-filter');
+        if (filter) filter.setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
+    }
+
+    // activeStreamJob finds a Source Job entry on the active stream by exact name.
+    function activeStreamJob(name) {
+      if (!name || !activeStream || !Array.isArray(activeStream.jobs)) return null;
+      return activeStream.jobs.find((j) => j.name === name) || null;
+    }
+
+    // toggleJobFilter filters to one Source Job, or clears the filter when the
+    // same job is already active. Appending a missing option immediately keeps
+    // sel.value valid on the first fetch even when the job has no runs yet.
+    function toggleJobFilter(name) {
+      const sel = $('jobFilter');
+      if (!sel) return;
+      const next = sel.value === name ? 'all' : name;
+      if (next !== 'all') {
+        const job = activeStreamJob(next);
+        const platformSel = $('platformSel');
+        if (job && platformSel && platformSel.value !== 'all' && platformSel.value !== job.platform) {
+          platformSel.value = 'all';
+        }
+        if (![...sel.options].some((o) => o.value === next)) {
+          appendChoiceOption(sel, next);
+        }
+      }
+      pendingJob = next;
+      sel.value = next;
+      onFilterChange();
+    }
+
+    function onSourceJobClick(event) {
+      // The history link owns its own navigation; never toggle the filter for it.
+      if (event.target.closest('.source-job-link')) return;
+      const pill = event.target.closest('.source-job-pill');
+      if (!pill) return;
+      toggleJobFilter(pill.getAttribute('data-job'));
+    }
+
     function streamHeader(stream) {
       if (stream.job_type === 'periodic') {
         const version = stream.version || String(stream.branch || '').replace(/^release-/, '');
@@ -1133,6 +1318,7 @@
       if (subtitle) subtitle.textContent = meta.subtitle;
       document.title = meta.title;
       updatePlatformLabels(stream.platforms);
+      renderSourceJobs(stream);
       syncMetricsLink();
       const prPanel = $('prPanel');
       if (prPanel) prPanel.hidden = stream.job_type === 'periodic';
@@ -1794,19 +1980,38 @@
       all.textContent = allLabel;
       sel.appendChild(all);
       for (const value of options) {
-        const opt = document.createElement('option');
-        opt.value = value;
-        opt.textContent = String(value).length > 52 ? `${String(value).slice(0, 50)}…` : String(value);
-        opt.title = String(value);
-        sel.appendChild(opt);
+        appendChoiceOption(sel, value);
       }
       sel.value = desired && desired !== 'all' && options.includes(desired) ? desired : 'all';
       return sel.value;
     }
 
+    function appendChoiceOption(sel, value) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = String(value).length > 52 ? `${String(value).slice(0, 50)}…` : String(value);
+      opt.title = String(value);
+      sel.appendChild(opt);
+      return opt;
+    }
+
     function rebuildJobOptions(summary) {
-      const value = rebuildChoiceOptions($('jobFilter'), summary.available_jobs, pendingJob, 'All Jobs');
+      const sel = $('jobFilter');
+      const desired = pendingJob !== null ? pendingJob : sel.value;
+      const value = rebuildChoiceOptions(sel, summary.available_jobs, pendingJob, 'All Jobs');
       pendingJob = null;
+      // A Source Jobs pill can pin a job with zero runs in the active window;
+      // keep that selection via a temporary option when it still matches the
+      // active stream and platform filter, but let a platform change cascade.
+      if (desired && desired !== 'all' && value !== desired) {
+        const job = activeStreamJob(desired);
+        const platform = $('platformSel').value;
+        if (job && (platform === 'all' || job.platform === platform)) {
+          appendChoiceOption(sel, desired);
+          sel.value = desired;
+          return desired;
+        }
+      }
       return value;
     }
 
@@ -1941,6 +2146,7 @@
         rebuildMilestoneOptions(summary);
         rebuildJobOptions(summary);
         rebuildReleaseOptions(summary);
+        syncSourceJobsActive();
 
         // If the cascading dropdowns reset the variant, milestone, job, or
         // release, the summary we just fetched was scoped to an unavailable
@@ -1958,6 +2164,7 @@
           rebuildMilestoneOptions(summary);
           rebuildJobOptions(summary);
           rebuildReleaseOptions(summary);
+          syncSourceJobsActive();
         }
 
         renderDateSpan(summary);
@@ -3805,6 +4012,7 @@
     }
 
     function onFilterChange() {
+      syncSourceJobsActive();
       if (fullVariants.length) rebuildVariantOptions();
       refreshFiltered();
     }
@@ -4130,6 +4338,7 @@
     applyStreamMetadata(activeStream);
     applyUrlParams();
     for (const id of FILTER_IDS) $(id).addEventListener('change', onFilterChange);
+    $('sourceJobs').addEventListener('click', onSourceJobClick);
     initStreamNav();
     refreshFiltered();
   </script>

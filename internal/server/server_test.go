@@ -722,6 +722,34 @@ func TestServesIndexHTML(t *testing.T) {
 	}
 }
 
+func TestIndexHTMLHasSourceJobsStrip(t *testing.T) {
+	h := newTestServer(t, &fakeStore{})
+
+	rec := doRequest(t, h, http.MethodGet, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+
+	// The strip container sits between the filters and KPI cards and starts
+	// hidden so the fallback stream jobs can paint it without layout shift.
+	for _, want := range []string{
+		`<section class="source-jobs" id="sourceJobs" aria-label="Scraped Prow jobs" hidden></section>`,
+		`.source-jobs`,
+		`.source-job-pill.active`,
+		`class="source-job-filter"`,
+		`class="source-job-link"`,
+		`title="Open Prow job history"`,
+		`function renderSourceJobs(stream)`,
+		`function syncSourceJobsActive()`,
+		`renderSourceJobs(stream)`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("index.html missing %q", want)
+		}
+	}
+}
+
 func TestStreamsEndpoint(t *testing.T) {
 	h := newTestServer(t, &fakeStore{})
 
@@ -763,6 +791,37 @@ func TestStreamsEndpoint(t *testing.T) {
 	if got := got.Streams[1].Platforms["kubevirt"]; got != "e2e-kubevirt-aws-ovn-csi" {
 		t.Errorf("5.2 kubevirt target = %q, want e2e-kubevirt-aws-ovn-csi", got)
 	}
+
+	wantJobs := map[string][]config.StreamJob{
+		"main-presubmits": {
+			{Name: "pull-ci-openshift-hypershift-main-e2e-v2-aws", Platform: "aws", Target: "e2e-v2-aws", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-aws"},
+			{Name: "pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed", Platform: "azure", Target: "e2e-v2-azure-self-managed", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed"},
+			{Name: "pull-ci-openshift-hypershift-main-e2e-v2-gke", Platform: "gcp", Target: "e2e-v2-gke", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-gke"},
+			{Name: "pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced", Platform: "kubevirt", Target: "e2e-kubevirt-aws-ovn-reduced", Layout: config.LayoutV1Dump, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced"},
+		},
+		"periodic-5.2": {
+			{Name: "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-aws", Platform: "aws", Target: "e2e-v2-aws", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-aws"},
+			{Name: "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-azure-self-managed", Platform: "azure", Target: "e2e-v2-azure-self-managed", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-azure-self-managed"},
+			{Name: "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-gke", Platform: "gcp", Target: "e2e-v2-gke", Layout: config.LayoutV2, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-gke"},
+			{Name: "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-kubevirt-aws-ovn-csi", Platform: "kubevirt", Target: "e2e-kubevirt-aws-ovn-csi", Layout: config.LayoutV1Dump, HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-kubevirt-aws-ovn-csi"},
+		},
+	}
+	for _, stream := range got.Streams {
+		want, ok := wantJobs[stream.Slug]
+		if !ok {
+			continue
+		}
+		if len(stream.Jobs) != len(want) {
+			t.Fatalf("%s jobs = %+v, want %d entries", stream.Slug, stream.Jobs, len(want))
+		}
+		for i, job := range stream.Jobs {
+			w := want[i]
+			if job.Name != w.Name || job.Platform != w.Platform || job.Target != w.Target ||
+				job.Layout != w.Layout || job.HistoryURL != w.HistoryURL {
+				t.Errorf("%s job[%d] = %+v, want %+v", stream.Slug, i, job, w)
+			}
+		}
+	}
 }
 
 func TestStreamsEndpointWithJobs(t *testing.T) {
@@ -780,6 +839,11 @@ func TestStreamsEndpointWithJobs(t *testing.T) {
 	}](t, rec.Body.Bytes())
 	if len(got.Streams) != 1 || got.Streams[0].Slug != "periodic-4.19" {
 		t.Fatalf("streams = %+v, want only periodic-4.19", got.Streams)
+	}
+	streamJobs := got.Streams[0].Jobs
+	if len(streamJobs) != 1 || streamJobs[0].Name != "periodic-4.19-aws" ||
+		streamJobs[0].HistoryURL != "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-4.19-aws" {
+		t.Errorf("stream jobs = %+v, want the periodic-4.19-aws history entry", streamJobs)
 	}
 }
 

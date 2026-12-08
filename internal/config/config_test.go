@@ -159,6 +159,36 @@ func TestDefaultStreams(t *testing.T) {
 				"gcp":      "e2e-v2-gke",
 				"kubevirt": "e2e-kubevirt-aws-ovn-reduced",
 			},
+			Jobs: []StreamJob{
+				{
+					Name:       "pull-ci-openshift-hypershift-main-e2e-v2-aws",
+					Platform:   "aws",
+					Target:     "e2e-v2-aws",
+					Layout:     LayoutV2,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-aws",
+				},
+				{
+					Name:       "pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed",
+					Platform:   "azure",
+					Target:     "e2e-v2-azure-self-managed",
+					Layout:     LayoutV2,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-azure-self-managed",
+				},
+				{
+					Name:       "pull-ci-openshift-hypershift-main-e2e-v2-gke",
+					Platform:   "gcp",
+					Target:     "e2e-v2-gke",
+					Layout:     LayoutV2,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-v2-gke",
+				},
+				{
+					Name:       "pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced",
+					Platform:   "kubevirt",
+					Target:     "e2e-kubevirt-aws-ovn-reduced",
+					Layout:     LayoutV1Dump,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/pull-ci-openshift-hypershift-main-e2e-kubevirt-aws-ovn-reduced",
+				},
+			},
 		},
 		{
 			Slug:    "periodic-5.2",
@@ -174,6 +204,36 @@ func TestDefaultStreams(t *testing.T) {
 				"gcp":      "e2e-v2-gke",
 				"kubevirt": "e2e-kubevirt-aws-ovn-csi",
 			},
+			Jobs: []StreamJob{
+				{
+					Name:       "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-aws",
+					Platform:   "aws",
+					Target:     "e2e-v2-aws",
+					Layout:     LayoutV2,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-aws",
+				},
+				{
+					Name:       "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-azure-self-managed",
+					Platform:   "azure",
+					Target:     "e2e-v2-azure-self-managed",
+					Layout:     LayoutV2,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-azure-self-managed",
+				},
+				{
+					Name:       "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-gke",
+					Platform:   "gcp",
+					Target:     "e2e-v2-gke",
+					Layout:     LayoutV2,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-v2-gke",
+				},
+				{
+					Name:       "periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-kubevirt-aws-ovn-csi",
+					Platform:   "kubevirt",
+					Target:     "e2e-kubevirt-aws-ovn-csi",
+					Layout:     LayoutV1Dump,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.2-periodics-e2e-kubevirt-aws-ovn-csi",
+				},
+			},
 		},
 		{
 			Slug:    "periodic-5.1",
@@ -188,6 +248,36 @@ func TestDefaultStreams(t *testing.T) {
 				"azure":    "e2e-v2-azure-self-managed",
 				"gcp":      "e2e-v2-gke",
 				"kubevirt": "e2e-kubevirt-aws-ovn-csi",
+			},
+			Jobs: []StreamJob{
+				{
+					Name:       "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-aws",
+					Platform:   "aws",
+					Target:     "e2e-v2-aws",
+					Layout:     LayoutV2,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-aws",
+				},
+				{
+					Name:       "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-azure-self-managed",
+					Platform:   "azure",
+					Target:     "e2e-v2-azure-self-managed",
+					Layout:     LayoutV2,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-azure-self-managed",
+				},
+				{
+					Name:       "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-gke",
+					Platform:   "gcp",
+					Target:     "e2e-v2-gke",
+					Layout:     LayoutV2,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-v2-gke",
+				},
+				{
+					Name:       "periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-kubevirt-aws-ovn-csi",
+					Platform:   "kubevirt",
+					Target:     "e2e-kubevirt-aws-ovn-csi",
+					Layout:     LayoutV1Dump,
+					HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/periodic-ci-openshift-hypershift-release-5.1-periodics-e2e-kubevirt-aws-ovn-csi",
+				},
 			},
 		},
 	}
@@ -224,6 +314,47 @@ func TestStreamsFromJobsPreservesFirstSeenOrder(t *testing.T) {
 	}
 	if got := streams[0].Platforms["gcp"]; got != "" {
 		t.Errorf("streams[0] must not absorb a main presubmit, got gcp=%q", got)
+	}
+
+	// Source Jobs keep first-seen order and project layout plus Prow history
+	// URLs from each job type's own directory.
+	wantPeriodicJobs := []StreamJob{
+		{
+			Name:       "p-52-aws",
+			Platform:   "aws",
+			Target:     "e2e-v2-aws",
+			Layout:     LayoutV2,
+			HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/p-52-aws",
+		},
+		{
+			Name:       "p-52-azure",
+			Platform:   "azure",
+			Target:     "e2e-v2-azure-self-managed",
+			Layout:     LayoutV2,
+			HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/logs/p-52-azure",
+		},
+	}
+	if !reflect.DeepEqual(streams[0].Jobs, wantPeriodicJobs) {
+		t.Errorf("streams[0].Jobs = %+v, want %+v", streams[0].Jobs, wantPeriodicJobs)
+	}
+	wantPresubmitJobs := []StreamJob{
+		{
+			Name:       "main-gcp",
+			Platform:   "gcp",
+			Target:     "e2e-v2-gke",
+			Layout:     LayoutV2,
+			HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/main-gcp",
+		},
+		{
+			Name:       "main-aws",
+			Platform:   "aws",
+			Target:     "e2e-v2-aws",
+			Layout:     LayoutV2,
+			HistoryURL: "https://prow.ci.openshift.org/job-history/gs/test-platform-results/pr-logs/directory/main-aws",
+		},
+	}
+	if !reflect.DeepEqual(streams[1].Jobs, wantPresubmitJobs) {
+		t.Errorf("streams[1].Jobs = %+v, want %+v", streams[1].Jobs, wantPresubmitJobs)
 	}
 }
 
