@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HyperShift Lifecycle Performance — CI Tracker</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" integrity="sha384-NrKB+u6Ts6AtkIhwPixiKTzgSKNblyhlk0Sohlgar9UHUBzai/sgnNNWWd291xqt" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js" integrity="sha384-cVMg8E3QFwTvGCDuK+ET4PD341jF3W8nO1auiXfuZNQkzbUUiBGLsIQUE+b1mxws" crossorigin="anonymous"></script>
   <style>
     :root {
       --bg: #0f1419;
@@ -598,7 +598,7 @@
     </div>
     <div class="header-links">
       <button class="btn" id="glossaryBtn" type="button" onclick="openGlossary()" aria-haspopup="dialog">? Glossary</button>
-      <a class="btn" id="openMetricsLink" href="/api/v1/openmetrics?days=14&only_success=true" target="_blank">Export OpenMetrics</a>
+      <a class="btn" id="openMetricsLink" href="/api/v1/openmetrics?days=14&only_success=true" target="_blank" rel="noopener noreferrer">Export OpenMetrics</a>
       <button class="btn" onclick="refreshFiltered()">Refresh</button>
     </div>
   </header>
@@ -1258,13 +1258,17 @@
         const color = style ? style.color : platformRGBA(job.platform, 0.82);
         const label = style ? style.label : String(job.platform || '').toUpperCase();
         const name = escapeHtml(job.name);
+        const historyUrl = safeHttpUrl(job.history_url);
+        const historyLink = historyUrl
+          ? `<a class="source-job-link" href="${escapeHtml(historyUrl)}" target="_blank" rel="noopener noreferrer" title="Open Prow job history" aria-label="Open Prow job history for ${name}">↗</a>`
+          : '';
         return `<span class="source-job-pill" data-job="${name}" style="--pill-color:${color}">
           <button type="button" class="source-job-filter" title="Filter dashboard to ${name}">
             <span class="source-job-dot" style="background:${color}"></span>
             <span class="source-job-platform">${escapeHtml(label)}</span>
             <span class="source-job-name">${name}</span>
           </button>
-          <a class="source-job-link" href="${escapeHtml(job.history_url)}" target="_blank" rel="noopener" title="Open Prow job history" aria-label="Open Prow job history for ${name}">↗</a>
+          ${historyLink}
         </span>`;
       }).join('');
       strip.innerHTML = `<span class="source-jobs-label">Source Jobs</span>${pills}`;
@@ -1688,7 +1692,9 @@
 
     function fmtDate(iso) {
       if (!iso) return '—';
-      return `${new Date(iso).toISOString().replace('T', ' ').slice(0, 16)} UTC`;
+      const stamp = safeIsoDate(iso, '');
+      if (!stamp) return '—';
+      return `${stamp.replace('T', ' ').slice(0, 16)} UTC`;
     }
 
     function fmtRestarts(n) {
@@ -2095,7 +2101,7 @@
           : `${coverage} · Full Startup p50: ${fmtSec(ps.p50_initial_version_sec)}`;
         cards.push(`
           <div class="card">
-            <div class="label"><span class="badge ${cls}">${ps.platform.toUpperCase()}</span> ${escapeHtml(activeMilestone)} (p50 / p95)${infoIcon('percentiles_iqr')}</div>
+            <div class="label"><span class="badge ${cls}">${escapeHtml(String(ps.platform).toUpperCase())}</span> ${escapeHtml(activeMilestone)} (p50 / p95)${infoIcon('percentiles_iqr')}</div>
             <div class="value">${fmtSec(p50)} <span style="font-size:1rem;color:var(--muted);white-space:nowrap">/ ${fmtSec(p95)}</span></div>
             <div class="meta">${metaFirst}</div>
             <div class="meta">CP Ready p50: ${fmtSec(ps.p50_control_plane_sec)} · NodePool p50: ${fmtSec(ps.p50_nodepool_ready_sec)}</div>
@@ -2938,12 +2944,13 @@
           const prCell = r.pr_number
             ? `<button class="link-btn" data-pr="${escapeHtml(r.pr_number)}" onclick="event.stopPropagation(); selectPR(Number(this.dataset.pr))">#${escapeHtml(r.pr_number)}</button>`
             : '—';
-          const spy = r.spyglass_url
-            ? `<a href="${escapeHtml(r.spyglass_url)}" target="_blank" onclick="event.stopPropagation()">Spyglass</a>`
+          const spyUrl = safeHttpUrl(r.spyglass_url);
+          const spy = spyUrl
+            ? `<a href="${escapeHtml(spyUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Spyglass</a>`
             : '—';
           return `
             <tr class="clickable" data-build-id="${escapeHtml(r.build_id)}" onclick="showRunDetail(this.dataset.buildId)">
-              <td class="mono">${new Date(r.started_at).toISOString().replace('T', ' ').slice(0, 16)}</td>
+              <td class="mono">${safeIsoDate(r.started_at).replace('T', ' ').slice(0, 16)}</td>
               <td><span class="badge ${pCls}">${escapeHtml(platformChartLabel(r.platform).toUpperCase())}</span></td>
               <td>${prCell}</td>
               <td class="mono">${escapeHtml(shortSha(r.base_sha))}</td>
@@ -3770,18 +3777,25 @@
         const prText = r.pr_number
           ? `<button class="link-btn" data-pr="${escapeHtml(r.pr_number)}" onclick="event.stopPropagation(); selectPR(Number(this.dataset.pr))">#${escapeHtml(r.pr_number)}</button> <span style="color:var(--muted)">${escapeHtml((r.pr_title || '').slice(0, 55))}</span>`
           : '—';
-        const githubLink = r.pr_number
-          ? ` · <a href="https://github.com/openshift/hypershift/pull/${escapeHtml(r.pr_number)}" target="_blank" onclick="event.stopPropagation()">GitHub</a>`
+        const ghUrl = r.pr_number
+          ? safeHttpUrl(`https://github.com/openshift/hypershift/pull/${encodeURIComponent(String(r.pr_number))}`)
           : '';
+        const githubLink = ghUrl
+          ? ` · <a href="${escapeHtml(ghUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">GitHub</a>`
+          : '';
+        const spyUrl = safeHttpUrl(r.spyglass_url);
+        const spyLink = spyUrl
+          ? `<a href="${escapeHtml(spyUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Spyglass</a>`
+          : '—';
         return `
           <tr class="clickable" data-build-id="${escapeHtml(r.build_id)}" onclick="showRunDetail(this.dataset.buildId)">
-            <td class="mono">${new Date(r.started_at).toISOString().replace('T', ' ').slice(0, 16)}</td>
+            <td class="mono">${safeIsoDate(r.started_at).replace('T', ' ').slice(0, 16)}</td>
             <td><span class="badge ${pCls}">${escapeHtml(String(r.platform).toUpperCase())}</span></td>
             <td>${prText}</td>
             <td><span class="badge ${rCls}">${escapeHtml(r.result)}</span></td>
             <td>${r.cluster_count}</td>
             <td>${fmtSec(r.duration_seconds)}</td>
-            <td><a href="${escapeHtml(r.spyglass_url)}" target="_blank" onclick="event.stopPropagation()">Spyglass</a>${githubLink}</td>
+            <td>${spyLink}${githubLink}</td>
           </tr>
         `;
       }).join('');
@@ -3951,8 +3965,9 @@
           const delta = c.delta_sec === null || c.delta_sec === undefined
             ? '—'
             : `<span class="${deltaCls}">${signedSec(c.delta_sec)} (${signedPct(c.delta_pct)})</span>`;
-          const run = c.spyglass_url
-            ? `<a href="${escapeHtml(c.spyglass_url)}" target="_blank">Spyglass</a>`
+          const runUrl = safeHttpUrl(c.spyglass_url);
+          const run = runUrl
+            ? `<a href="${escapeHtml(runUrl)}" target="_blank" rel="noopener noreferrer">Spyglass</a>`
             : '—';
           return `
             <tr>
@@ -4021,7 +4036,7 @@
       }
       const rows = (d.clusters || []).map(c => {
         const miles = (c.milestones || []).filter(m => !m.flapped_likely)
-          .map(m => `<span class="mono">${m.milestone}=${fmtSec(m.duration_seconds)}</span>`).join(' · ');
+          .map(m => `<span class="mono">${escapeHtml(m.milestone)}=${fmtSec(m.duration_seconds)}</span>`).join(' · ');
         return `
           <tr>
             <td><strong>${escapeHtml(c.variant)}</strong><div class="mono" style="color:var(--muted)">${escapeHtml(c.cluster_name)}</div></td>
@@ -4032,9 +4047,14 @@
           </tr>
         `;
       }).join('');
+      const run = d.run || {};
+      const spyUrl = safeHttpUrl(run.spyglass_url);
+      const spyLink = spyUrl
+        ? ` · <a href="${escapeHtml(spyUrl)}" target="_blank" rel="noopener noreferrer">Open Spyglass</a>`
+        : '';
       drawer.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <div><strong>Build ${d.run.build_id}</strong> · ${d.run.job_name} · <a href="${d.run.spyglass_url}" target="_blank">Open Spyglass</a></div>
+          <div><strong>Build ${escapeHtml(run.build_id || buildID)}</strong> · ${escapeHtml(run.job_name || '—')}${spyLink}</div>
           <button class="btn" onclick="closeRunDetail()">Close</button>
         </div>
         <table>
@@ -4052,6 +4072,27 @@
 
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    // safeHttpUrl keeps href targets to plain http(s): anything else (javascript:,
+    // data:, relative junk) collapses to '' so callers can skip the link entirely.
+    function safeHttpUrl(raw) {
+      if (!raw) return '';
+      try {
+        const u = new URL(String(raw));
+        if (u.protocol === 'https:' || u.protocol === 'http:') return u.href;
+      } catch (_) {
+        return '';
+      }
+      return '';
+    }
+
+    // safeIsoDate never throws on empty/garbage timestamps; callers slice it.
+    function safeIsoDate(val, fallback = '—') {
+      if (val === null || val === undefined || val === '') return fallback;
+      const dt = new Date(val);
+      if (Number.isNaN(dt.getTime())) return fallback;
+      return dt.toISOString();
     }
 
     function onFilterChange() {

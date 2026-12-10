@@ -1,0 +1,15 @@
+# golangci-lint v2 configuration (built against golangci-lint 2.7.0).
+#
+# Only the standard correctness linters run: the codebase favours plain Go and
+# the default set catches the regressions that matter (ignored errors,
+# ineffective assignments, vet diagnostics, dead code).
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused

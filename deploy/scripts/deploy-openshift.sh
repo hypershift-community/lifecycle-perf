@@ -201,6 +201,11 @@ else
   oc create namespace "$NAMESPACE" --dry-run=client -o yaml | oc apply -f -
 fi
 
+if [[ -f "${DEPLOY_DIR}/networkpolicies.yaml" ]]; then
+  log "applying NetworkPolicies"
+  apply_manifest "${DEPLOY_DIR}/networkpolicies.yaml"
+fi
+
 ensure_postgres_secret
 
 log "applying postgres"
@@ -217,7 +222,15 @@ elif [[ "$LOCAL_BUILD" == true ]]; then
   oc_ns start-build hcp-perf --from-dir="${REPO_ROOT}" --follow
 else
   log "importing hcp-perf:latest from the Konflux Quay image"
-  oc_ns import-image hcp-perf:latest
+  imported=false
+  for attempt in 1 2 3; do
+    if oc_ns import-image hcp-perf:latest; then
+      imported=true
+      break
+    fi
+    [[ "$attempt" -lt 3 ]] && sleep 3
+  done
+  [[ "$imported" == true ]] || die "failed to import hcp-perf:latest after 3 attempts"
 fi
 
 log "applying web and cronjob"

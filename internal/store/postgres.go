@@ -73,9 +73,7 @@ func NewPostgres(ctx context.Context, databaseURL string) (*PostgresStore, error
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
-	cfg.MaxConns = 12
-	cfg.MinConns = 1
-	cfg.MaxConnLifetime = 30 * time.Minute
+	tunePoolConfig(cfg)
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -86,6 +84,36 @@ func NewPostgres(ctx context.Context, databaseURL string) (*PostgresStore, error
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
 	return &PostgresStore{pool: pool}, nil
+}
+
+// poolStatementTimeoutMS bounds every statement the pool issues so a runaway
+// dashboard query cannot pin a connection (and the shared database) forever.
+const poolStatementTimeoutMS = "30000"
+
+const (
+	// poolMaxConnIdleTime recycles idle connections sooner than pgx's default.
+	poolMaxConnIdleTime = 5 * time.Minute
+	// pgxDefaultMaxConnIdleTime is pgx's own default, used to tell "unset" from
+	// an operator's explicit pool_max_conn_idle_time in the URL.
+	pgxDefaultMaxConnIdleTime = 30 * time.Minute
+)
+
+// tunePoolConfig applies the health-center's pool policy: a small bounded pool,
+// recycled connections, idle connections returned quickly, and a server-side
+// statement timeout. An operator-supplied statement_timeout in the URL wins.
+func tunePoolConfig(cfg *pgxpool.Config) {
+	cfg.MaxConns = 12
+	cfg.MinConns = 1
+	cfg.MaxConnLifetime = 30 * time.Minute
+	if cfg.MaxConnIdleTime == pgxDefaultMaxConnIdleTime {
+		cfg.MaxConnIdleTime = poolMaxConnIdleTime
+	}
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = make(map[string]string, 1)
+	}
+	if _, ok := cfg.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
+		cfg.ConnConfig.RuntimeParams["statement_timeout"] = poolStatementTimeoutMS
+	}
 }
 
 func (s *PostgresStore) Close() {
@@ -785,18 +813,9 @@ type filterValues struct {
 }
 
 func trendFilterValues(filter TrendFilter) filterValues {
-	return filterValues{
-		Platform:       filter.Platform,
-		JobType:        filter.JobType,
-		Branch:         filter.Branch,
-		JobName:        filter.JobName,
-		Variant:        filter.Variant,
-		ReleaseVersion: filter.ReleaseVersion,
-		Milestone:      filter.Milestone,
-		Days:           filter.Days,
-		ExcludeFlapped: filter.ExcludeFlapped,
-		OnlySuccess:    filter.OnlySuccess,
-	}
+	// The two structs share an identical field set, so a conversion keeps them
+	// in lockstep: adding a filter to TrendFilter cannot silently drop it here.
+	return filterValues(filter)
 }
 
 func runFilterValues(filter RunFilter) filterValues {

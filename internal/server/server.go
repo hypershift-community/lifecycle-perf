@@ -163,6 +163,18 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		// The CSP pins scripts and styles to this origin plus the Chart.js CDN
+		// the dashboard loads, blocks framing outright, and disables plugins
+		// and <base> rewriting.
+		h.Set("Content-Security-Policy", "default-src 'self'; "+
+			"script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "+
+			"style-src 'self' 'unsafe-inline'; "+
+			"img-src 'self' data:; "+
+			"connect-src 'self'; "+
+			"font-src 'self'; "+
+			"frame-ancestors 'none'; "+
+			"base-uri 'self'; "+
+			"object-src 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -608,7 +620,7 @@ func parseTrendFilter(r *http.Request) store.TrendFilter {
 		Variant:        q.Get("variant"),
 		ReleaseVersion: q.Get("release_version"),
 		Milestone:      q.Get("milestone"),
-		Days:           parseIntDefault(q.Get("days"), 30),
+		Days:           normalizeTrendDays(parseIntDefault(q.Get("days"), defaultTrendDays)),
 		ExcludeFlapped: parseBoolDefault(q.Get("exclude_flapped"), true),
 		OnlySuccess:    parseBoolDefault(q.Get("only_success"), true),
 	}
@@ -619,6 +631,26 @@ func parseIntDefault(v string, fallback int) int {
 		return n
 	}
 	return fallback
+}
+
+// Trend lookback bounds. defaultTrendDays matches the dashboard's default
+// window; maxTrendDays caps one request the way store.MaxRunLimit caps the
+// recent-runs page, so a huge ?days= cannot ask the store for an unbounded scan.
+const (
+	defaultTrendDays = 30
+	maxTrendDays     = 365
+)
+
+// normalizeTrendDays clamps a requested lookback window to [1, maxTrendDays],
+// substituting defaultTrendDays for non-positive input.
+func normalizeTrendDays(days int) int {
+	if days <= 0 {
+		days = defaultTrendDays
+	}
+	if days > maxTrendDays {
+		days = maxTrendDays
+	}
+	return days
 }
 
 func parseBoolDefault(v string, fallback bool) bool {

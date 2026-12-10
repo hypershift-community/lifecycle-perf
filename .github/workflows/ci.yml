@@ -30,7 +30,8 @@ jobs:
 
       # arc-runner-set images expose read-only defaults for the Go caches and
       # a possibly read-only HOME. Point every cache at $RUNNER_TEMP and export
-      # the result through $GITHUB_ENV so later steps (including setup-go) see it.
+      # the result through $GITHUB_ENV so later steps (including setup-go and
+      # golangci-lint) see it.
       - name: Prepare writable Go caches
         run: |
           set -euo pipefail
@@ -38,13 +39,15 @@ jobs:
             "$RUNNER_TEMP/home/.cache" \
             "$RUNNER_TEMP/go-build" \
             "$RUNNER_TEMP/go-mod" \
-            "$RUNNER_TEMP/go-tmp"
+            "$RUNNER_TEMP/go-tmp" \
+            "$RUNNER_TEMP/golangci-lint"
           {
             echo "HOME=$RUNNER_TEMP/home"
             echo "GOCACHE=$RUNNER_TEMP/go-build"
             echo "GOMODCACHE=$RUNNER_TEMP/go-mod"
             echo "XDG_CACHE_HOME=$RUNNER_TEMP/home/.cache"
             echo "GOTMPDIR=$RUNNER_TEMP/go-tmp"
+            echo "GOLANGCI_LINT_CACHE=$RUNNER_TEMP/golangci-lint"
           } >> "$GITHUB_ENV"
 
       - name: Set up Go
@@ -59,6 +62,22 @@ jobs:
           go version
           go env GOCACHE GOMODCACHE GOTMPDIR
 
+      - name: Format check
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l ./cmd ./internal)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt found unformatted files; run 'gofmt -w ./cmd ./internal':"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.7.0
+          args: ./...
+
       - name: Vet
         run: go vet ./...
 
@@ -69,4 +88,89 @@ jobs:
         run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/hcp-perf" ./cmd/hcp-perf
 
       - name: Shell syntax check
-        run: bash -n deploy/scripts/*.sh
+        run: |
+          set -euo pipefail
+          scripts=(deploy/scripts/*.sh deploy/infra/*.sh)
+          bash -n "${scripts[@]}"
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -S warning "${scripts[@]}"
+          else
+            echo "shellcheck not installed; bash -n validated syntax only"
+          fi
+
+      # gopkg.in/yaml.v3 is a direct dependency, so validation runs through the
+      # Go toolchain and never depends on python3-yaml being present on the
+      # minimal ARM64 runner image.
+      - name: YAML validation
+        run: |
+          set -euo pipefail
+          if ! grep -Eq '^[[:space:]]*gopkg\.in/yaml\.v3 ' go.mod; then
+            echo "::error::gopkg.in/yaml.v3 is no longer a dependency; YAML validation cannot run"
+            exit 1
+          fi
+          workdir="$(mktemp -d .yamlcheck.XXXXXX)"
+          trap 'rm -rf "$workdir"' EXIT
+          cat > "$workdir/main.go" <<'GO'
+          package main
+
+          import (
+          	"errors"
+          	"fmt"
+          	"io"
+          	"os"
+          	"path/filepath"
+          	"strings"
+
+          	"gopkg.in/yaml.v3"
+          )
+
+          func main() {
+          	roots := os.Args[1:]
+          	failed := 0
+          	checked := 0
+          	for _, root := range roots {
+          		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+          			if err != nil {
+          				return err
+          			}
+          			if d.IsDir() || !(strings.HasSuffix(path, ".yaml") || strings.HasSuffix(path, ".yml")) {
+          				return nil
+          			}
+          			checked++
+          			if err := validate(path); err != nil {
+          				failed++
+          				fmt.Fprintf(os.Stderr, "::error file=%s::%v\n", path, err)
+          			}
+          			return nil
+          		})
+          		if err != nil {
+          			fmt.Fprintf(os.Stderr, "::error::walking %s: %v\n", root, err)
+          			os.Exit(1)
+          		}
+          	}
+          	fmt.Printf("validated %d YAML file(s)\n", checked)
+          	if checked == 0 || failed > 0 {
+          		os.Exit(1)
+          	}
+          }
+
+          func validate(path string) error {
+          	f, err := os.Open(path)
+          	if err != nil {
+          		return err
+          	}
+          	defer f.Close()
+          	dec := yaml.NewDecoder(f)
+          	for doc := 0; ; doc++ {
+          		var v any
+          		err := dec.Decode(&v)
+          		if errors.Is(err, io.EOF) {
+          			return nil
+          		}
+          		if err != nil {
+          			return fmt.Errorf("document %d: %w", doc, err)
+          		}
+          	}
+          }
+          GO
+          go run "$workdir/main.go" deploy .tekton .github

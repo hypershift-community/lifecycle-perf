@@ -1474,8 +1474,9 @@ func TestScrapeJobsScrapesJobsConcurrently(t *testing.T) {
 	// Round-robin interleaving means the first builds queued for each job are
 	// handed to the pool at the same time, so the first pair spans both jobs.
 	first, second := arrived[0], arrived[1]
-	if !(strings.Contains(first, testJob.Name) && strings.Contains(second, testAzureJob.Name)) &&
-		!(strings.Contains(first, testAzureJob.Name) && strings.Contains(second, testJob.Name)) {
+	awsFirst := strings.Contains(first, testJob.Name) && strings.Contains(second, testAzureJob.Name)
+	azureFirst := strings.Contains(first, testAzureJob.Name) && strings.Contains(second, testJob.Name)
+	if !awsFirst && !azureFirst {
 		t.Errorf("first concurrent builds = %q, %q, want one from each job", first, second)
 	}
 

@@ -2,3 +2,7 @@
 deploy
 README.md
 *.out
+.beads/
+*.dump
+*.kubeconfig
+.env

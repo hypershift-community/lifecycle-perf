@@ -3,6 +3,7 @@ package promdump
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -834,6 +835,38 @@ func TestHistogramQuantile(t *testing.T) {
 			}
 			if ok && got != tc.want {
 				t.Errorf("value = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadCapped(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		limit   int64
+		body    string
+		wantErr bool
+	}{
+		{name: "under limit", limit: 8, body: "abc"},
+		{name: "exactly at limit", limit: 3, body: "abc"},
+		{name: "over limit", limit: 3, body: "abcd", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := readCapped(strings.NewReader(tc.body), tc.limit)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("readCapped() = %q, want error", got)
+				}
+				if !errors.Is(err, errDumpTooLarge) {
+					t.Errorf("err = %v, want errDumpTooLarge", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("readCapped() error = %v", err)
+			}
+			if string(got) != tc.body {
+				t.Errorf("readCapped() = %q, want %q", got, tc.body)
 			}
 		})
 	}

@@ -130,7 +130,7 @@ func ParsePodTiming(clusterCreationTime time.Time, raw []byte) (*PodTiming, erro
 		return nil, fmt.Errorf("unmarshal Pod YAML: %w", err)
 	}
 	if doc.Metadata.Name == "" || doc.Metadata.CreationTimestamp == "" {
-		return nil, fmt.Errorf("Pod missing metadata.name or creationTimestamp")
+		return nil, fmt.Errorf("pod missing metadata.name or creationTimestamp")
 	}
 
 	created, err := time.Parse(time.RFC3339, doc.Metadata.CreationTimestamp)

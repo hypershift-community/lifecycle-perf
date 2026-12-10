@@ -257,6 +257,25 @@ func timeFromUnixSeconds(sec float64) time.Time {
 	return time.Unix(int64(whole), int64(nanos)).UTC()
 }
 
+// maxDecompressedBytes caps the inflated size of one dump. Real exports are a
+// few MiB; the bound keeps a gzip bomb from exhausting memory.
+const maxDecompressedBytes = 256 << 20 // 256 MiB
+
+var errDumpTooLarge = fmt.Errorf("decompressed dump exceeds %d byte limit", maxDecompressedBytes)
+
+// readCapped reads at most limit bytes from r, failing when the source holds
+// more so a truncated dump is never parsed as whole.
+func readCapped(r io.Reader, limit int64) ([]byte, error) {
+	decoded, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(decoded)) > limit {
+		return nil, errDumpTooLarge
+	}
+	return decoded, nil
+}
+
 // maybeGunzip returns raw unchanged unless it starts with the gzip magic
 // bytes, in which case it is decompressed.
 func maybeGunzip(raw []byte) ([]byte, error) {
@@ -268,9 +287,9 @@ func maybeGunzip(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("promdump: open gzip stream: %w", err)
 	}
-	defer zr.Close()
+	defer func() { _ = zr.Close() }()
 
-	decoded, err := io.ReadAll(zr)
+	decoded, err := readCapped(zr, maxDecompressedBytes)
 	if err != nil {
 		return nil, fmt.Errorf("promdump: decompress gzip stream: %w", err)
 	}

@@ -235,6 +235,26 @@ func (c *Client) FetchFinished(ctx context.Context, gcsPrefix string) (*Finished
 	return &fm, nil
 }
 
+// maxObjectBytes caps a single GCS object read. Prow artifacts are small
+// (finished.json, pod YAMLs); the bound only exists so a hostile or corrupt
+// response cannot exhaust memory.
+const maxObjectBytes = 64 << 20 // 64 MiB
+
+var errObjectTooLarge = fmt.Errorf("object exceeds %d byte limit", maxObjectBytes)
+
+// readCapped reads at most limit bytes from r. Reading limit+1 bytes is what
+// detects an oversized body, so a truncated object is never accepted as whole.
+func readCapped(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, errObjectTooLarge
+	}
+	return body, nil
+}
+
 func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -246,7 +266,7 @@ func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, ErrNotFound
@@ -255,7 +275,12 @@ func (c *Client) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return nil, fmt.Errorf("HTTP %d for %s: %s", resp.StatusCode, rawURL, strings.TrimSpace(string(snippet)))
 	}
-	return io.ReadAll(resp.Body)
+
+	body, err := readCapped(resp.Body, maxObjectBytes)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", rawURL, err)
+	}
+	return body, nil
 }
 
 var ErrNotFound = fmt.Errorf("object not found")

@@ -42,7 +42,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: postgres
-          image: quay.io/sclorg/postgresql-15-c9s:latest
+          image: quay.io/sclorg/postgresql-15-c9s:latest@sha256:60d26c871acef3980287384c0d0dbd8cdddcbbac367ff40f88c15553cc387599
           # No readOnlyRootFilesystem: sclorg/postgresql-15-c9s writes
           # /var/run/postgresql and /tmp at startup.
           securityContext:
@@ -60,12 +60,12 @@ spec:
               mountPath: /var/lib/pgsql/data
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", "hcpperf", "-d", "hcpperf"]
+              command: ["/bin/sh", "-c", "pg_isready -U \"$POSTGRESQL_USER\" -d \"$POSTGRESQL_DATABASE\""]
             initialDelaySeconds: 5
             periodSeconds: 5
           livenessProbe:
             exec:
-              command: ["pg_isready", "-U", "hcpperf", "-d", "hcpperf"]
+              command: ["/bin/sh", "-c", "pg_isready -U \"$POSTGRESQL_USER\" -d \"$POSTGRESQL_DATABASE\""]
             initialDelaySeconds: 20
             periodSeconds: 15
           resources:

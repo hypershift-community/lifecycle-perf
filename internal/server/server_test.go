@@ -240,6 +240,15 @@ func TestSummary(t *testing.T) {
 				OnlySuccess:    true,
 			},
 		},
+		{
+			name:   "oversized days clamps to max window",
+			target: "/api/v1/summary?days=99999",
+			wantFilter: store.TrendFilter{
+				Days:           365,
+				ExcludeFlapped: true,
+				OnlySuccess:    true,
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -295,8 +304,7 @@ func TestSummarySelectedMilestoneSerialization(t *testing.T) {
 		t.Errorf("milestone not forwarded: %+v", fake.summaryFilter)
 	}
 
-	var body map[string]json.RawMessage
-	body = decodeJSON[map[string]json.RawMessage](t, rec.Body.Bytes())
+	body := decodeJSON[map[string]json.RawMessage](t, rec.Body.Bytes())
 
 	var items []map[string]json.RawMessage
 	if err := json.Unmarshal(body["platform_summary"], &items); err != nil {
@@ -380,8 +388,7 @@ func TestTrends(t *testing.T) {
 				t.Errorf("filter = %+v, want %+v", fake.trendFilter, tc.wantFilter)
 			}
 
-			var body map[string]json.RawMessage
-			body = decodeJSON[map[string]json.RawMessage](t, rec.Body.Bytes())
+			body := decodeJSON[map[string]json.RawMessage](t, rec.Body.Bytes())
 			for _, key := range []string{"filter", "points", "buckets"} {
 				if _, ok := body[key]; !ok {
 					t.Errorf("response missing %q", key)
@@ -416,8 +423,7 @@ func TestBreakdown(t *testing.T) {
 		t.Errorf("filter = %+v, want %+v", fake.breakdownFilter, want)
 	}
 
-	var body map[string]json.RawMessage
-	body = decodeJSON[map[string]json.RawMessage](t, rec.Body.Bytes())
+	body := decodeJSON[map[string]json.RawMessage](t, rec.Body.Bytes())
 	for _, key := range []string{"filter", "items"} {
 		if _, ok := body[key]; !ok {
 			t.Errorf("response missing %q", key)
@@ -749,7 +755,7 @@ func TestIndexHTMLHasExtendedWindowOptions(t *testing.T) {
 	idx90 := strings.Index(body, `<option value="90">Last 90 days</option>`)
 	idx180 := strings.Index(body, `<option value="180">Last 180 days</option>`)
 	idx365 := strings.Index(body, `<option value="365">Last 365 days</option>`)
-	if !(idx90 >= 0 && idx90 < idx180 && idx180 < idx365) {
+	if idx90 < 0 || idx90 >= idx180 || idx180 >= idx365 {
 		t.Errorf("window options out of order: 90=%d 180=%d 365=%d", idx90, idx180, idx365)
 	}
 }
@@ -2180,6 +2186,15 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 		"X-Frame-Options":        "DENY",
 		"Referrer-Policy":        "strict-origin-when-cross-origin",
 		"Permissions-Policy":     "camera=(), microphone=(), geolocation=()",
+		"Content-Security-Policy": "default-src 'self'; " +
+			"script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; " +
+			"style-src 'self' 'unsafe-inline'; " +
+			"img-src 'self' data:; " +
+			"connect-src 'self'; " +
+			"font-src 'self'; " +
+			"frame-ancestors 'none'; " +
+			"base-uri 'self'; " +
+			"object-src 'none'",
 	}
 
 	for _, tc := range []struct {
