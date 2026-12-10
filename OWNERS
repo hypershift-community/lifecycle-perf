@@ -1,0 +1,32 @@
+# Mirrors @hypershift-community/core-maintainers for OpenShift/HyperShift
+# convention compatibility alongside .github/CODEOWNERS.
+approvers:
+  - Nirshal
+  - bryan-cox
+  - celebdor
+  - clebs
+  - csrwng
+  - devguyio
+  - enxebre
+  - ironcladlou
+  - jiezhao16
+  - jparrill
+  - mehabhalodiya
+  - muraee
+  - rutvik23
+  - sdminonne
+reviewers:
+  - Nirshal
+  - bryan-cox
+  - celebdor
+  - clebs
+  - csrwng
+  - devguyio
+  - enxebre
+  - ironcladlou
+  - jiezhao16
+  - jparrill
+  - mehabhalodiya
+  - muraee
+  - rutvik23
+  - sdminonne
