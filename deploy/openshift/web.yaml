@@ -17,14 +17,26 @@ spec:
       labels:
         app: hcp-perf-web
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: web
           image: hcp-perf:latest
           imagePullPolicy: Always
-          args: ["serve", "--listen=:8080"]
+          args: ["serve", "--listen=:8080", "--metrics-listen=:9090"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           ports:
             - containerPort: 8080
               name: http
+            - containerPort: 9090
+              name: metrics
           env:
             - name: DATABASE_URL
               valueFrom:
@@ -65,12 +77,21 @@ spec:
     - name: http
       port: 8080
       targetPort: 8080
+    - name: metrics
+      port: 9090
+      targetPort: metrics
 ---
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
   name: hcp-perf-web
   namespace: hypershift-lifecycle-perf
+  annotations:
+    haproxy.router.openshift.io/hsts_header: "max-age=31536000;includeSubDomains"
+    haproxy.router.openshift.io/rate-limit-connections: "true"
+    haproxy.router.openshift.io/rate-limit-connections.concurrent-tcp: "100"
+    haproxy.router.openshift.io/rate-limit-connections.rate-http: "200"
+    haproxy.router.openshift.io/timeout: "60s"
 spec:
   to:
     kind: Service

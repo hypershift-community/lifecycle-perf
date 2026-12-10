@@ -35,9 +35,20 @@ spec:
         pre.hook.backup.velero.io/command: '["/bin/sh", "-c", "pg_dump -U \"$POSTGRESQL_USER\" -Fc -f /var/lib/pgsql/data/hcpperf.dump \"$POSTGRESQL_DATABASE\""]'
         pre.hook.backup.velero.io/timeout: 5m
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgres
           image: quay.io/sclorg/postgresql-15-c9s:latest
+          # No readOnlyRootFilesystem: sclorg/postgresql-15-c9s writes
+          # /var/run/postgresql and /tmp at startup.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           ports:
             - containerPort: 5432
               name: postgres

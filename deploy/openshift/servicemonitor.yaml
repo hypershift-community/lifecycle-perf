@@ -13,7 +13,7 @@ spec:
     matchLabels:
       app: hcp-perf-web
   endpoints:
-    - port: http
+    - port: metrics
       path: /metrics
       scheme: http
       interval: 60s

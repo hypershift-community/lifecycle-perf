@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -189,6 +191,7 @@ func runPRReport(ctx context.Context, cfg config.Config, args []string, logger *
 func runServe(ctx context.Context, cfg config.Config, args []string, logger *slog.Logger) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	fs.StringVar(&cfg.ListenAddr, "listen", cfg.ListenAddr, "HTTP listen address")
+	metricsListen := fs.String("metrics-listen", "", "optional internal listen address for /metrics (e.g. :9090); empty serves /metrics on the main listener")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -201,24 +204,88 @@ func runServe(ctx context.Context, cfg config.Config, args []string, logger *slo
 
 	m := metrics.New(buildMetricsSnapshotProvider(st))
 
+	opts := []server.Option{server.WithMetrics(m), server.WithJobs(cfg.Jobs)}
+	if *metricsListen != "" {
+		// Keep the Prometheus exposition off the public Route; it is scraped
+		// over the pod network from the dedicated listener below instead.
+		opts = append(opts, server.WithoutPublicMetrics())
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           server.New(st, logger, server.WithMetrics(m), server.WithJobs(cfg.Jobs)),
+		Handler:           server.New(st, logger, opts...),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+	servers := []*http.Server{srv}
+	if *metricsListen != "" {
+		servers = append(servers, newMetricsHTTPServer(*metricsListen, m))
 	}
 
+	// Shutdown is idempotent: both the signal handler and a failing listener
+	// race to stop the process, and only the first caller should wait.
+	var shutdownOnce sync.Once
+	shutDown := func() {
+		shutdownOnce.Do(func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			for _, s := range servers {
+				if err := s.Shutdown(shutdownCtx); err != nil {
+					logger.Error("shutdown HTTP server", "addr", s.Addr, "err", err)
+				}
+			}
+		})
+	}
 	go func() {
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
+		shutDown()
 	}()
 
-	logger.Info("serving HTTP dashboard", "addr", cfg.ListenAddr)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		return err
+	serveErrs := make(chan error, len(servers))
+	for _, s := range servers {
+		go func(s *http.Server) { serveErrs <- s.ListenAndServe() }(s)
 	}
-	return nil
+
+	logger.Info("serving HTTP dashboard", "addr", srv.Addr)
+	if len(servers) > 1 {
+		logger.Info("serving internal metrics", "addr", servers[1].Addr)
+	}
+
+	var serveErr error
+	for range servers {
+		err := <-serveErrs
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("http server failed", "err", err)
+			if serveErr == nil {
+				serveErr = err
+			}
+		}
+		// Either the process is shutting down or a sibling listener died;
+		// stop everything so this command returns instead of hanging on a
+		// half-live pair of servers.
+		shutDown()
+	}
+	return serveErr
+}
+
+// newMetricsHTTPServer builds the dedicated internal listener that serves only
+// /metrics. It exists so a scrape path never has to be exposed on the public
+// Route, and it carries timeouts defensive enough for a background scraper.
+func newMetricsHTTPServer(addr string, m *metrics.Metrics) *http.Server {
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", m.Handler())
+	return &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
 }
 
 // metricsWindowDays is the rolling window the Prometheus exporter aggregates

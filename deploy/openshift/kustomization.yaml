@@ -6,6 +6,7 @@ kind: Kustomization
 # crd/servicemonitors.monitoring.coreos.com exists.
 resources:
   - namespace.yaml
+  - networkpolicies.yaml
   - postgres.yaml
   - build.yaml
   - web.yaml

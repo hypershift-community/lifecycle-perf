@@ -2173,6 +2173,72 @@ func TestMetricsEndpointAbsentWithoutOption(t *testing.T) {
 	}
 }
 
+func TestSecurityHeadersOnEveryResponse(t *testing.T) {
+	h := newTestServer(t, &fakeStore{})
+	want := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "strict-origin-when-cross-origin",
+		"Permissions-Policy":     "camera=(), microphone=(), geolocation=()",
+	}
+
+	for _, tc := range []struct {
+		name     string
+		target   string
+		wantCode int
+	}{
+		{"html", "/", http.StatusOK},
+		{"json", "/healthz", http.StatusOK},
+		{"json-error", "/periodics/does-not-exist", http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doRequest(t, h, http.MethodGet, tc.target)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.wantCode)
+			}
+			for header, value := range want {
+				if got := rec.Header().Get(header); got != value {
+					t.Errorf("%s = %q, want %q", header, got, value)
+				}
+			}
+		})
+	}
+}
+
+// TestWithoutPublicMetrics verifies the public mux drops /metrics while the RED
+// counters keep recording, which is what a dedicated internal listener relies
+// on.
+func TestWithoutPublicMetrics(t *testing.T) {
+	provider := metrics.SnapshotProviderFunc(func(context.Context) (metrics.Snapshot, error) {
+		return metrics.Snapshot{DBUp: true}, nil
+	})
+	m := metrics.New(provider)
+	h := New(&fakeStore{}, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		WithMetrics(m), WithoutPublicMetrics())
+
+	doRequest(t, h, http.MethodGet, "/healthz")
+
+	if rec := doRequest(t, h, http.MethodGet, "/metrics"); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /metrics on the public mux = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("internal metrics handler status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"hcp_perf_db_up 1",
+		`hcp_perf_http_requests_total{method="GET",route="/healthz",status="200"} 1`,
+		`hcp_perf_http_requests_total{method="GET",route="/metrics",status="404"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics body missing %q", want)
+		}
+	}
+}
+
 // TestIndexHTMLMilestonePanelsFullWidth guards the layout split: Milestone
 // Trend and Milestone Waterfall must each live in their own full-width
 // <section class="panel"> row, never sharing a cramped .grid-2 container,

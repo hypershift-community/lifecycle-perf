@@ -38,14 +38,15 @@ type ReadStore interface {
 }
 
 type Server struct {
-	store     ReadStore
-	sre       store.SREStore
-	logger    *slog.Logger
-	mux       *http.ServeMux
-	metrics   *metrics.Metrics
-	handler   http.Handler
-	streams   []config.Stream
-	indexHTML []byte
+	store         ReadStore
+	sre           store.SREStore
+	logger        *slog.Logger
+	mux           *http.ServeMux
+	metrics       *metrics.Metrics
+	publicMetrics bool
+	handler       http.Handler
+	streams       []config.Stream
+	indexHTML     []byte
 }
 
 // Option customizes a Server at construction time.
@@ -55,6 +56,14 @@ type Option func(*Server)
 // it the server serves no /metrics route and records no HTTP telemetry.
 func WithMetrics(m *metrics.Metrics) Option {
 	return func(s *Server) { s.metrics = m }
+}
+
+// WithoutPublicMetrics keeps /metrics off the public mux while leaving the RED
+// instrumentation in place. Deployments that scrape over the pod network use it
+// so the Prometheus exposition, which describes internal capacity and health,
+// is never reachable through the public Route.
+func WithoutPublicMetrics() Option {
+	return func(s *Server) { s.publicMetrics = false }
 }
 
 // WithJobs sets the scraped jobs whose (job type, branch) pairs define the
@@ -69,10 +78,11 @@ func WithJobs(jobs []config.JobConfig) Option {
 // endpoints (health status, pass rate, slow mode, phases, variants).
 func New(st ReadStore, logger *slog.Logger, opts ...Option) *Server {
 	s := &Server{
-		store:  st,
-		sre:    asSREStore(st),
-		logger: logger,
-		mux:    http.NewServeMux(),
+		store:         st,
+		sre:           asSREStore(st),
+		logger:        logger,
+		mux:           http.NewServeMux(),
+		publicMetrics: true,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -85,6 +95,7 @@ func New(st ReadStore, logger *slog.Logger, opts ...Option) *Server {
 	if s.metrics != nil {
 		s.handler = s.metrics.Instrument(s.mux)
 	}
+	s.handler = securityHeaders(s.handler)
 	return s
 }
 
@@ -121,7 +132,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/variants", s.handleVariants)
 	s.mux.HandleFunc("GET /api/v1/prommetrics", s.handlePromMetrics)
 	s.mux.HandleFunc("GET /api/v1/streams", s.handleStreams)
-	if s.metrics != nil {
+	if s.metrics != nil && s.publicMetrics {
 		s.mux.Handle("GET /metrics", s.metrics.Handler())
 	}
 
@@ -140,6 +151,20 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /presubmits/main", s.handleAppIndex)
 	s.mux.HandleFunc("GET /periodics/{version}", s.handlePeriodicStream)
 	s.mux.Handle("GET /", noCache(http.FileServer(http.FS(sub))))
+}
+
+// securityHeaders hardens every browser-facing response: it forbids MIME
+// sniffing, framing, and referrer leakage beyond the origin, and opts out of
+// browser APIs the dashboard never uses.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // handleStreams lists the dashboard streams derived from the configured jobs.

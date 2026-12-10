@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -332,5 +334,51 @@ func TestBuildMetricsSnapshotProviderSkipsFailingMilestone(t *testing.T) {
 	}
 	if len(snap.Milestones) != 0 {
 		t.Errorf("Milestones = %+v, want none when every variant query fails", snap.Milestones)
+	}
+}
+
+// TestNewMetricsHTTPServerServesOnlyMetrics pins the split listener: /metrics
+// answers on the internal port, every other path 404s there, and the timeouts
+// stay defensive.
+func TestNewMetricsHTTPServerServesOnlyMetrics(t *testing.T) {
+	provider := metrics.SnapshotProviderFunc(func(context.Context) (metrics.Snapshot, error) {
+		return metrics.Snapshot{DBUp: true}, nil
+	})
+	srv := newMetricsHTTPServer(":9090", metrics.New(provider))
+
+	if srv.Addr != ":9090" {
+		t.Errorf("Addr = %q, want :9090", srv.Addr)
+	}
+	for _, tc := range []struct {
+		name string
+		got  time.Duration
+		want time.Duration
+	}{
+		{"ReadHeaderTimeout", srv.ReadHeaderTimeout, 10 * time.Second},
+		{"ReadTimeout", srv.ReadTimeout, 15 * time.Second},
+		{"WriteTimeout", srv.WriteTimeout, 30 * time.Second},
+		{"IdleTimeout", srv.IdleTimeout, 60 * time.Second},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s = %v, want %v", tc.name, tc.got, tc.want)
+		}
+	}
+	if srv.MaxHeaderBytes != 1<<20 {
+		t.Errorf("MaxHeaderBytes = %d, want %d", srv.MaxHeaderBytes, 1<<20)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /metrics = %d, want %d", rec.Code, http.StatusOK)
+	}
+	if !strings.Contains(rec.Body.String(), "hcp_perf_db_up 1") {
+		t.Errorf("metrics body missing hcp_perf_db_up: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("GET /healthz on the metrics listener = %d, want %d", rec.Code, http.StatusNotFound)
 	}
 }

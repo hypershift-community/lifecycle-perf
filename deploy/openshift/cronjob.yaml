@@ -13,8 +13,16 @@ spec:
       backoffLimit: 1
       activeDeadlineSeconds: 2400
       template:
+        metadata:
+          labels:
+            app: hcp-perf-scraper
         spec:
           restartPolicy: OnFailure
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
           containers:
             - name: scraper
               # Resolved through the namespace-local ImageStreamTag
@@ -23,6 +31,11 @@ spec:
               image: hcp-perf:latest
               imagePullPolicy: Always
               args: ["scrape", "--max-pages=3", "--max-builds=60", "--concurrency=8"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
               env:
                 - name: DATABASE_URL
                   valueFrom:
