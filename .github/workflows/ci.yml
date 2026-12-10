@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Vet, test, build
+    runs-on: arc-runner-set
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # arc-runner-set images expose read-only defaults for the Go caches and
+      # a possibly read-only HOME. Point every cache at $RUNNER_TEMP and export
+      # the result through $GITHUB_ENV so later steps (including setup-go) see it.
+      - name: Prepare writable Go caches
+        run: |
+          set -euo pipefail
+          mkdir -p \
+            "$RUNNER_TEMP/home/.cache" \
+            "$RUNNER_TEMP/go-build" \
+            "$RUNNER_TEMP/go-mod" \
+            "$RUNNER_TEMP/go-tmp"
+          {
+            echo "HOME=$RUNNER_TEMP/home"
+            echo "GOCACHE=$RUNNER_TEMP/go-build"
+            echo "GOMODCACHE=$RUNNER_TEMP/go-mod"
+            echo "XDG_CACHE_HOME=$RUNNER_TEMP/home/.cache"
+            echo "GOTMPDIR=$RUNNER_TEMP/go-tmp"
+          } >> "$GITHUB_ENV"
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Report toolchain
+        run: |
+          set -euo pipefail
+          go version
+          go env GOCACHE GOMODCACHE GOTMPDIR
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race -count=1 ./...
+
+      - name: Build
+        run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/hcp-perf" ./cmd/hcp-perf
+
+      - name: Shell syntax check
+        run: bash -n deploy/scripts/*.sh
