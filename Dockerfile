@@ -1,4 +1,5 @@
-FROM docker.io/library/golang:1.25 AS builder
+FROM registry.ci.openshift.org/openshift/release:rhel-9-release-golang-1.25-openshift-5.0 AS builder
+ENV GOFLAGS=
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
