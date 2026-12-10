@@ -1,0 +1,38 @@
+# Routes the hypershift-lifecycle-perf alerts (PrometheusRule hcp-perf-health)
+# from the user-workload Alertmanager to the HyperShift team Slack channel.
+#
+# The Incoming Webhook URL is not in this file: it lives in
+# secret/slack-alertmanager-webhook (key "url") in the same namespace, which
+# deploy/scripts/setup-alerting.sh creates from a file on disk. Nothing secret
+# is ever committed here.
+apiVersion: monitoring.coreos.com/v1beta1
+kind: AlertmanagerConfig
+metadata:
+  name: hcp-perf-slack
+  namespace: hypershift-lifecycle-perf
+  labels:
+    app: hcp-perf-web
+spec:
+  route:
+    receiver: slack-hypershift-alerts
+    groupBy: ['alertname', 'severity']
+    groupWait: 30s
+    groupInterval: 5m
+    repeatInterval: 6h
+    matchers:
+      - name: service
+        matchType: "="
+        value: hcp-lifecycle-perf
+  receivers:
+    - name: slack-hypershift-alerts
+      slackConfigs:
+        - apiURL:
+            name: slack-alertmanager-webhook
+            key: url
+          channel: "#team-ocp-hypershift-alerts"
+          sendResolved: true
+          title: '[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }})'
+          text: |-
+            {{ range .Alerts }}*{{ .Annotations.summary }}*
+            {{ .Annotations.description }}
+            {{ end }}

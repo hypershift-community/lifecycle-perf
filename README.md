@@ -104,6 +104,16 @@ deploy/scripts/deploy-openshift.sh --backfill --wait-backfill --kubeconfig /path
 
 [`deploy/oadp/`](deploy/oadp/) installs OpenShift OADP (Velero + Kopia) with a daily schedule targeting `hypershift-lifecycle-perf`. The `postgres` pod carries Velero pre-backup hook annotations that write a consistent `pg_dump -Fc` snapshot into the PV before each backup. See [`deploy/oadp/README.md`](deploy/oadp/README.md) for setup and restore steps.
 
+### 4. Monitoring & Slack Alerting (`deploy/monitoring/`)
+
+[`deploy/monitoring/`](deploy/monitoring/) enables OpenShift user-workload monitoring and pages `#team-ocp-hypershift-alerts` in Slack when the dashboard, database or scraper is unhealthy. The `ServiceMonitor` in [`deploy/openshift/`](deploy/openshift/) is scraped by the user-workload Prometheus, six `PrometheusRule` alerts (web down, database down, scrape missing, scrape stale, scraper job failing, postgres PVC almost full) are evaluated by Thanos Ruler, and an `AlertmanagerConfig` routes `service=hcp-lifecycle-perf` to a Slack receiver. See [`deploy/monitoring/README.md`](deploy/monitoring/README.md) for the alert table and verification steps.
+
+```bash
+# No secrets in the repo: the webhook is read from a file on disk.
+deploy/scripts/setup-alerting.sh --kubeconfig /path/to/kubeconfig \
+  --webhook-url-file ~/.config/hcpperf/slack-webhook
+```
+
 ## Routine Redeploy
 
 The image is produced by Konflux and imported by the cluster, so most changes need no build step at all. Every command below is idempotent and safe to re-run.
@@ -168,4 +178,5 @@ Order matters: the cluster has to exist before the app, and the database has to 
    deploy/scripts/deploy-openshift.sh --skip-build --backfill --wait-backfill --kubeconfig /path/to/kubeconfig
    ```
 6. `deploy/scripts/setup-oadp.sh --kubeconfig /path/to/kubeconfig --backup-rg <backups-rg> --storage-account <storage-account> --credentials-file /path/to/velero-credentials` — re-arm daily backups (optional, required to keep backups flowing after a rebuild).
-7. `deploy/infra/setup-entra-auth.sh` — re-apply Entra ID external auth in front of the Console (optional).
+7. `deploy/scripts/setup-alerting.sh --kubeconfig /path/to/kubeconfig --webhook-url-file /path/to/slack-webhook` — re-enable user-workload monitoring and Slack alerting (optional, required to keep paging after a rebuild; reuse the existing secret with `--skip-secret`).
+8. `deploy/infra/setup-entra-auth.sh` — re-apply Entra ID external auth in front of the Console (optional).

@@ -1,0 +1,21 @@
+# Enables user-workload monitoring on the management cluster so a ServiceMonitor
+# in hypershift-lifecycle-perf is scraped by Prometheus in
+# openshift-user-workload-monitoring, and lets namespace-scoped AlertmanagerConfig
+# objects route those alerts to Slack.
+#
+# This is cluster-scoped configuration owned by the cluster admin: it lives in
+# openshift-monitoring and also affects every other user namespace on the
+# cluster. deploy/scripts/setup-alerting.sh applies it only when it is absent and
+# otherwise merges the two keys below into the existing config.yaml, preserving
+# unrelated settings (retention, resources, affinity, ...). Pass
+# --skip-cluster-config when this ConfigMap is managed elsewhere (e.g. GitOps).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-monitoring-config
+  namespace: openshift-monitoring
+data:
+  config.yaml: |
+    enableUserWorkload: true
+    alertmanagerMain:
+      enableUserAlertmanagerConfig: true

@@ -1,0 +1,121 @@
+# Health alerts for hypershift-lifecycle-perf: dashboard availability, the
+# database probe, scraper freshness/failures, and PostgreSQL volume headroom.
+#
+# This rule file deliberately carries no
+# openshift.io/prometheus-rule-evaluation-scope: leaf-prometheus label. Without
+# it Thanos Ruler in openshift-user-workload-monitoring evaluates the rules
+# through Thanos Querier, which is the only place where the app's hcp_perf_*
+# metrics (user-workload Prometheus) and the platform kube_deployment_*,
+# kube_job_* and kubelet_volume_stats_* metrics are visible side by side.
+#
+# Every alert is labeled service: hcp-lifecycle-perf, which is what the
+# AlertmanagerConfig route matches on to reach Slack.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: hcp-perf-health
+  namespace: hypershift-lifecycle-perf
+  labels:
+    app: hcp-perf-web
+spec:
+  groups:
+    - name: hcp-perf.health
+      interval: 60s
+      rules:
+        - alert: HCPPerfWebDown
+          expr: kube_deployment_status_replicas_available{namespace="hypershift-lifecycle-perf",deployment="hcp-perf-web"} < 1
+          for: 5m
+          labels:
+            severity: critical
+            service: hcp-lifecycle-perf
+          annotations:
+            summary: "hcp-perf-web has no available replicas"
+            description: >-
+              Deployment {{ $labels.deployment }} in namespace
+              {{ $labels.namespace }} has reported {{ $value }} available
+              replicas for more than 5 minutes, so the dashboard is down. Check
+              `oc --namespace {{ $labels.namespace }} get pods -l app=hcp-perf-web`,
+              the Deployment events, and the image pull of hcp-perf:latest.
+
+        - alert: HCPPerfDatabaseDown
+          expr: hcp_perf_db_up{namespace="hypershift-lifecycle-perf"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            service: hcp-lifecycle-perf
+          annotations:
+            summary: "hcp-perf database probe is failing"
+            description: >-
+              The exporter's database probe in namespace {{ $labels.namespace }}
+              has reported hcp_perf_db_up == {{ $value }} for more than 5
+              minutes. Dashboard queries and the scraper will fail until
+              PostgreSQL is reachable again; check the postgres pod, its PVC and
+              secret/postgres-credentials.
+
+        - alert: HCPPerfMetricsScrapeMissing
+          expr: absent(hcp_perf_db_up{namespace="hypershift-lifecycle-perf"})
+          for: 10m
+          labels:
+            severity: warning
+            service: hcp-lifecycle-perf
+          annotations:
+            summary: "hcp-perf metrics are not being scraped"
+            description: >-
+              No hcp_perf_db_up series has existed for 10 minutes, so
+              user-workload Prometheus is not scraping the ServiceMonitor at all
+              (or the web pod has never served /metrics). Verify that
+              cluster-monitoring-config sets enableUserWorkload: true, that
+              ServiceMonitor hcp-perf-web exists, and that
+              deployment/hcp-perf-web is ready. absent() currently evaluates to
+              {{ $value }}.
+
+        - alert: HCPPerfScrapeStale
+          expr: hcp_perf_scrape_lag_seconds{namespace="hypershift-lifecycle-perf"} > 5400
+          for: 10m
+          labels:
+            severity: warning
+            service: hcp-lifecycle-perf
+          annotations:
+            summary: "hcp-perf scraper has not completed a run recently"
+            description: >-
+              The last successful scrape finished {{ $value | humanizeDuration }}
+              ago, more than the 5400s alarm threshold. cronjob/hcp-perf-scraper
+              runs every 30 minutes, so this means roughly three missed cycles.
+              Check `oc --namespace {{ $labels.namespace }} get cronjob hcp-perf-scraper`
+              (suspended?), the recent Job pods and their logs.
+
+        - alert: HCPPerfScraperJobFailed
+          expr: >-
+            count(
+              kube_job_status_failed{namespace="hypershift-lifecycle-perf",job_name=~"hcp-perf-scraper-.*"} > 0
+              and on(namespace, job_name)
+              (time() - kube_job_status_start_time{namespace="hypershift-lifecycle-perf",job_name=~"hcp-perf-scraper-.*"}) < 7200
+            ) >= 2
+          for: 1m
+          labels:
+            severity: warning
+            service: hcp-lifecycle-perf
+          annotations:
+            summary: "hcp-perf scraper jobs are failing repeatedly"
+            description: >-
+              {{ $value | humanize }} hcp-perf-scraper Jobs started in the last
+              2 hours have failed in namespace hypershift-lifecycle-perf. A
+              single transient GCS or Prow hiccup is tolerated; two or more
+              failures mean the scraper is not recovering on its own. Check
+              `oc --namespace hypershift-lifecycle-perf get jobs -l app=hcp-perf-scraper`
+              and inspect the failed Job pod logs.
+
+        - alert: HCPPerfPostgresPVCAlmostFull
+          expr: (kubelet_volume_stats_available_bytes{namespace="hypershift-lifecycle-perf",persistentvolumeclaim="postgres-data"} / kubelet_volume_stats_capacity_bytes{namespace="hypershift-lifecycle-perf",persistentvolumeclaim="postgres-data"}) < 0.20
+          for: 10m
+          labels:
+            severity: warning
+            service: hcp-lifecycle-perf
+          annotations:
+            summary: "postgres-data PVC is almost full"
+            description: >-
+              PersistentVolumeClaim {{ $labels.persistentvolumeclaim }} in
+              namespace {{ $labels.namespace }} has only
+              {{ $value | humanizePercentage }} free space left. PostgreSQL
+              stops accepting writes when the volume fills, which breaks both
+              the scraper and the dashboard; grow the PVC or prune old rows.
