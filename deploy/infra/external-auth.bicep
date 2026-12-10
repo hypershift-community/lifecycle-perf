@@ -58,6 +58,10 @@ resource externalAuth 'Microsoft.RedHatOpenShift/hcpOpenShiftClusters/externalAu
           authClientNamespace: 'openshift-console'
         }
         clientId: clientId
+        extraScopes: [
+          'profile'
+          'email'
+        ]
         type: 'Confidential'
       }
       {
@@ -66,6 +70,10 @@ resource externalAuth 'Microsoft.RedHatOpenShift/hcpOpenShiftClusters/externalAu
           authClientNamespace: 'openshift-console'
         }
         clientId: clientId
+        extraScopes: [
+          'profile'
+          'email'
+        ]
         type: 'Public'
       }
     ]
