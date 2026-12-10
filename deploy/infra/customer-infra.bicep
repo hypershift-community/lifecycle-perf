@@ -19,9 +19,9 @@ var customerVnetName = '${namePrefix}-vnet'
 var customerVnetSubnetName = '${namePrefix}-nodes'
 var customerVnetIntegrationSubnetName = '${namePrefix}-vnet-integration'
 
-// Key Vault names are globally unique, 3-24 alphanumeric/hyphen characters, so
-// the name is derived here instead of being a parameter.
-var customerKeyVaultName = '${take(toLower(namePrefix), 10)}-kv-${take(randomSuffix, 8)}'
+// Key Vault names are globally unique, 3-24 alphanumeric/hyphen characters
+// without consecutive hyphens, so strip hyphens from the prefix before sizing.
+var customerKeyVaultName = '${take(replace(toLower(namePrefix), '-', ''), 10)}-kv-${take(randomSuffix, 8)}'
 var etcdEncryptionKeyName = 'etcd-data-kms-encryption-key'
 
 var addressPrefix = '10.0.0.0/16'
@@ -79,7 +79,7 @@ resource customerKeyVault 'Microsoft.KeyVault/vaults@2026-02-01' = {
   tags: tags
   properties: {
     enableRbacAuthorization: true
-    enableSoftDelete: false
+    enableSoftDelete: true
     tenantId: subscription().tenantId
     publicNetworkAccess: privateKeyVault ? 'Disabled' : 'Enabled'
     sku: {
