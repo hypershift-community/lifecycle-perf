@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Operator installation only. schedule.yaml and dpa.yaml.tmpl are applied after
+# the operator has installed the Velero/OADP CRDs.
+resources:
+  - namespace.yaml
+  - operator-group.yaml
+  - subscription.yaml

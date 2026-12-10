@@ -22,6 +22,7 @@ KUBECONFIG_FLAG=""
 SKIP_BUILD=false
 BACKFILL=false
 WAIT_BACKFILL=false
+SUSPEND_CRONJOB=false
 
 usage() {
   cat <<'EOF'
@@ -43,6 +44,9 @@ flags:
                         cronjob/hcp-perf-scraper
   --wait-backfill       wait for the backfill job to complete
                         (implies --backfill)
+  --suspend-cronjob     leave cronjob/hcp-perf-scraper suspended after deploy
+                        (useful before a pg_restore migration; unsuspend once
+                        the restore completes)
   -h, --help            show this help
 EOF
 }
@@ -93,6 +97,10 @@ while (( $# > 0 )); do
       WAIT_BACKFILL=true
       shift
       ;;
+    --suspend-cronjob)
+      SUSPEND_CRONJOB=true
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -136,6 +144,33 @@ SERVER="$(oc config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>
 log "target cluster: ${SERVER:-unknown}"
 log "target namespace: ${NAMESPACE}"
 
+# set_cronjob_suspend toggles spec.suspend on cronjob/hcp-perf-scraper.
+set_cronjob_suspend() {
+  oc_ns patch cronjob hcp-perf-scraper --type=merge -p "{\"spec\":{\"suspend\":$1}}"
+}
+
+# ensure_postgres_secret creates secret/postgres-credentials with a random
+# password when the secret does not exist yet, so a fresh deployment works
+# without any credential committed to the repo. The password and DATABASE_URL
+# are never printed: oc only reports whether the secret was created.
+ensure_postgres_secret() {
+  if oc_ns get secret postgres-credentials >/dev/null 2>&1; then
+    log "secret/postgres-credentials already exists; leaving it untouched"
+    return
+  fi
+
+  local user="hcpperf" database="hcpperf" password
+  command -v openssl >/dev/null 2>&1 || die "openssl not found in PATH (needed to generate the postgres password)"
+  password="$(openssl rand -base64 96 | LC_ALL=C tr -dc 'A-Za-z0-9')"
+  password="${password:0:32}"
+  [[ ${#password} -eq 32 ]] || die "failed to generate a postgres password (is openssl installed?)"
+
+  log "creating secret/postgres-credentials with a generated password"
+  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: postgres-credentials\n  namespace: %s\ntype: Opaque\nstringData:\n  POSTGRESQL_USER: "%s"\n  POSTGRESQL_PASSWORD: "%s"\n  POSTGRESQL_DATABASE: "%s"\n  DATABASE_URL: "postgres://%s:%s@postgres:5432/%s?sslmode=disable"\n' \
+    "$NAMESPACE" "$user" "$password" "$database" "$user" "$password" "$database" \
+    | oc apply -f -
+}
+
 if [[ "$NAMESPACE" == "$MANIFEST_NAMESPACE" ]]; then
   log "applying namespace manifest"
   oc apply -f "${DEPLOY_DIR}/namespace.yaml"
@@ -143,6 +178,8 @@ else
   log "creating namespace ${NAMESPACE}"
   oc create namespace "$NAMESPACE" --dry-run=client -o yaml | oc apply -f -
 fi
+
+ensure_postgres_secret
 
 log "applying postgres"
 apply_manifest "${DEPLOY_DIR}/postgres.yaml"
@@ -161,6 +198,12 @@ fi
 log "applying web and cronjob"
 apply_manifest "${DEPLOY_DIR}/web.yaml"
 apply_manifest "${DEPLOY_DIR}/cronjob.yaml"
+if [[ "$SUSPEND_CRONJOB" == true ]]; then
+  # Patch after the apply: cronjob.yaml carries no suspend field, so this leaves
+  # the cronjob suspended until the operator explicitly unsuspends it.
+  log "leaving cronjob/hcp-perf-scraper suspended (--suspend-cronjob)"
+  set_cronjob_suspend true
+fi
 if [[ -f "${DEPLOY_DIR}/servicemonitor.yaml" ]] && oc get crd servicemonitors.monitoring.coreos.com >/dev/null 2>&1; then
   log "applying ServiceMonitor"
   apply_manifest "${DEPLOY_DIR}/servicemonitor.yaml"
@@ -188,6 +231,11 @@ for _ in $(seq 1 30); do
 done
 [[ "$status" == "200" ]] || die "health check failed: ${URL}/healthz returned '${status:-no response}'"
 log "health check OK: ${URL}/healthz"
+
+if [[ "$SUSPEND_CRONJOB" == true ]]; then
+  log "cronjob/hcp-perf-scraper remains suspended; unsuspend when ready with:"
+  log "  oc --namespace ${NAMESPACE} patch cronjob hcp-perf-scraper --type=merge -p '{\"spec\":{\"suspend\":false}}'"
+fi
 
 if [[ "$BACKFILL" == true ]]; then
   JOB_NAME="hcp-perf-scraper-backfill-$(date -u +%Y%m%d%H%M%S)"

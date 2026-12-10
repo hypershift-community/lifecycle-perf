@@ -1,0 +1,13 @@
+apiVersion: velero.io/v1
+kind: Schedule
+metadata:
+  name: hcp-perf-daily
+  namespace: openshift-adp
+spec:
+  schedule: "0 3 * * *"
+  template:
+    includedNamespaces:
+      - hypershift-lifecycle-perf
+    defaultVolumesToFsBackup: true
+    ttl: 720h0m0s
+    storageLocation: dpa-1

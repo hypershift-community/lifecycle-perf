@@ -1,0 +1,32 @@
+# Template: render with envsubst before applying, e.g.
+#   AZURE_BACKUP_RG=... AZURE_STORAGE_ACCOUNT=... AZURE_BACKUP_CONTAINER=velero \
+#     envsubst < dpa.yaml.tmpl | oc apply -f -
+apiVersion: oadp.openshift.io/v1alpha1
+kind: DataProtectionApplication
+metadata:
+  name: dpa
+  namespace: openshift-adp
+spec:
+  configuration:
+    velero:
+      defaultPlugins:
+        - openshift
+        - azure
+        - csi
+      defaultVolumesToFsBackup: true
+    nodeAgent:
+      enable: true
+      uploaderType: kopia
+  backupLocations:
+    - velero:
+        provider: azure
+        default: true
+        objectStorage:
+          bucket: ${AZURE_BACKUP_CONTAINER}
+          prefix: hcp-perf
+        config:
+          resourceGroup: ${AZURE_BACKUP_RG}
+          storageAccount: ${AZURE_STORAGE_ACCOUNT}
+        credential:
+          name: cloud-credentials
+          key: cloud
