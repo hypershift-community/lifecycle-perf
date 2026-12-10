@@ -3,6 +3,10 @@ kind: Deployment
 metadata:
   name: hcp-perf-web
   namespace: hypershift-lifecycle-perf
+  annotations:
+    # Rewrite the container image to the digest currently tagged hcp-perf:latest
+    # whenever the imported Quay image changes, which rolls out the new pod.
+    image.openshift.io/triggers: '[{"from":{"kind":"ImageStreamTag","name":"hcp-perf:latest"},"fieldPath":"spec.template.spec.containers[?(@.name==\"web\")].image"}]'
 spec:
   replicas: 1
   selector:
@@ -15,7 +19,7 @@ spec:
     spec:
       containers:
         - name: web
-          image: image-registry.openshift-image-registry.svc:5000/hypershift-lifecycle-perf/hcp-perf:latest
+          image: hcp-perf:latest
           imagePullPolicy: Always
           args: ["serve", "--listen=:8080"]
           ports:

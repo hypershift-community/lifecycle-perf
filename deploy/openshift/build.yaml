@@ -3,7 +3,29 @@ kind: ImageStream
 metadata:
   name: hcp-perf
   namespace: hypershift-lifecycle-perf
+spec:
+  # lookupPolicy.local lets templates in this namespace reference the stream as
+  # plain "hcp-perf:latest"; the API server resolves it to the imported digest.
+  lookupPolicy:
+    local: true
+  # The canonical image is built by the Konflux pipeline
+  # (deploy/konflux/component.yaml) and published public. OpenShift re-imports
+  # it on a schedule so a merged main commit reaches the cluster without a
+  # manual rebuild.
+  tags:
+    - name: latest
+      from:
+        kind: DockerImage
+        name: quay.io/redhat-user-workloads/crt-redhat-acm-tenant/hypershift-lifecycle-perf:latest
+      importPolicy:
+        scheduled: true
+        importMode: PreserveOriginal
+      referencePolicy:
+        type: Source
 ---
+# BuildConfig/hcp-perf is kept for optional developer builds of uncommitted
+# changes: deploy/scripts/deploy-openshift.sh --local-build. It is not used by
+# the default deploy path.
 apiVersion: build.openshift.io/v1
 kind: BuildConfig
 metadata:

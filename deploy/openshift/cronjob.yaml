@@ -17,7 +17,10 @@ spec:
           restartPolicy: OnFailure
           containers:
             - name: scraper
-              image: image-registry.openshift-image-registry.svc:5000/hypershift-lifecycle-perf/hcp-perf:latest
+              # Resolved through the namespace-local ImageStreamTag
+              # (lookupPolicy.local), so each scheduled Job runs the latest
+              # imported Konflux digest.
+              image: hcp-perf:latest
               imagePullPolicy: Always
               args: ["scrape", "--max-pages=3", "--max-builds=60", "--concurrency=8"]
               env:

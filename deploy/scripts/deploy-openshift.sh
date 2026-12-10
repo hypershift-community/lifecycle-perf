@@ -20,6 +20,7 @@ MANIFEST_NAMESPACE="${MANIFEST_NAMESPACE:-hypershift-lifecycle-perf}"
 NAMESPACE="hypershift-lifecycle-perf"
 KUBECONFIG_FLAG=""
 SKIP_BUILD=false
+LOCAL_BUILD=false
 BACKFILL=false
 WAIT_BACKFILL=false
 SUSPEND_CRONJOB=false
@@ -30,16 +31,29 @@ usage: deploy-openshift.sh [flags]
 
 Deploy or re-deploy hypershift-lifecycle-perf on an OpenShift cluster.
 
+The image comes from the public Konflux build:
+  quay.io/redhat-user-workloads/crt-redhat-acm-tenant/hypershift-lifecycle-perf:latest
+ImageStream/hcp-perf imports it (scheduled, ~every 15 minutes), and
+Deployment/hcp-perf-web carries an image.openshift.io/triggers annotation, so
+merged main commits roll out without any manual step. The default deploy
+imports the tag once immediately so a fresh cluster is current right away.
+
 The kubeconfig must be supplied explicitly so this never targets the wrong
 cluster context:
 
-  KUBECONFIG=/path/to/kubeconfig deploy/scripts/deploy-openshift.sh --skip-build
+  KUBECONFIG=/path/to/kubeconfig deploy/scripts/deploy-openshift.sh
   deploy/scripts/deploy-openshift.sh --kubeconfig /path/to/kubeconfig
+  deploy/scripts/deploy-openshift.sh --local-build --kubeconfig /path/to/kubeconfig
 
 flags:
   --kubeconfig <path>   kubeconfig to use (default: $KUBECONFIG)
   --namespace <ns>      target namespace (default: hypershift-lifecycle-perf)
-  --skip-build          apply manifests only; do not rebuild hcp-perf:latest
+  --local-build         build hcp-perf:latest in-cluster from this working tree
+                        (BuildConfig/hcp-perf, includes uncommitted changes) and
+                        restart deployment/hcp-perf-web. For local development
+                        only; the next scheduled Quay import replaces it.
+  --skip-build          apply manifests only; neither import the Konflux image
+                        nor run a local build (reuses the current :latest)
   --backfill            create a uniquely named one-shot scrape job from
                         cronjob/hcp-perf-scraper
   --wait-backfill       wait for the backfill job to complete
@@ -88,6 +102,10 @@ while (( $# > 0 )); do
       SKIP_BUILD=true
       shift
       ;;
+    --local-build)
+      LOCAL_BUILD=true
+      shift
+      ;;
     --backfill)
       BACKFILL=true
       shift
@@ -111,6 +129,10 @@ while (( $# > 0 )); do
       ;;
   esac
 done
+
+if [[ "$SKIP_BUILD" == true && "$LOCAL_BUILD" == true ]]; then
+  die "--skip-build and --local-build are mutually exclusive"
+fi
 
 if [[ -n "$KUBECONFIG_FLAG" ]]; then
   [[ -r "$KUBECONFIG_FLAG" ]] || die "kubeconfig is not readable: $KUBECONFIG_FLAG"
@@ -188,11 +210,14 @@ oc_ns rollout status deployment/postgres --timeout=300s
 log "applying build config"
 apply_manifest "${DEPLOY_DIR}/build.yaml"
 
-if [[ "$SKIP_BUILD" == false ]]; then
-  log "building hcp-perf:latest from ${REPO_ROOT} (this can take a few minutes)"
+if [[ "$SKIP_BUILD" == true ]]; then
+  log "skipping image refresh (--skip-build): reusing the current hcp-perf:latest"
+elif [[ "$LOCAL_BUILD" == true ]]; then
+  log "building hcp-perf:latest in-cluster from ${REPO_ROOT} (--local-build; this can take a few minutes)"
   oc_ns start-build hcp-perf --from-dir="${REPO_ROOT}" --follow
 else
-  log "skipping image build (--skip-build)"
+  log "importing hcp-perf:latest from the Konflux Quay image"
+  oc_ns import-image hcp-perf:latest
 fi
 
 log "applying web and cronjob"
@@ -209,8 +234,11 @@ if [[ -f "${DEPLOY_DIR}/servicemonitor.yaml" ]] && oc get crd servicemonitors.mo
   apply_manifest "${DEPLOY_DIR}/servicemonitor.yaml"
 fi
 
-if [[ "$SKIP_BUILD" == false ]]; then
-  log "restarting deployment/hcp-perf-web so it picks up :latest"
+if [[ "$LOCAL_BUILD" == true ]]; then
+  # A Quay import updates the ImageStreamTag and the trigger rolls out on its
+  # own; a local build can produce an identical digest-tagged tag, so restart
+  # explicitly to guarantee the new build is what serves traffic.
+  log "restarting deployment/hcp-perf-web so it picks up the local build"
   oc_ns rollout restart deployment/hcp-perf-web
 fi
 log "waiting for deployment/hcp-perf-web rollout"

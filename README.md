@@ -37,10 +37,28 @@ What each layer is actually built and deployed with — and what is deliberately
 |---|---|---|
 | **Azure infrastructure** (ARO HCP cluster, VNet, Key Vault, node pool, backup storage) | **Azure Bicep** in [`deploy/infra/`](deploy/infra/), wired together by [`deploy/infra/deploy-infra.sh`](deploy/infra/deploy-infra.sh) | Terraform |
 | **OpenShift app manifests** (namespace, postgres, BuildConfig, web, CronJob, ServiceMonitor) | **Kustomize / plain YAML** in [`deploy/openshift/`](deploy/openshift/), applied by the CLI via [`deploy/scripts/deploy-openshift.sh`](deploy/scripts/deploy-openshift.sh) | Helm, Argo CD or any GitOps controller |
-| **Container image build** | In-cluster OpenShift **`BuildConfig`** (`deploy/openshift/build.yaml`, binary Docker build from [`Dockerfile`](Dockerfile)); builder `registry.ci.openshift.org/openshift/release:rhel-9-release-golang-1.25-openshift-5.0`, runtime `registry.access.redhat.com/ubi9/ubi-minimal:latest` | External CI image builds or a prebuilt image pushed to a registry |
+| **Container image build** | **Konflux** on merge to `main` (`deploy/konflux/component.yaml`), publishing the public image `quay.io/redhat-user-workloads/crt-redhat-acm-tenant/hypershift-lifecycle-perf:latest` from [`Dockerfile`](Dockerfile). The cluster **`ImageStream`** (`deploy/openshift/build.yaml`) imports that tag on a schedule and the `Deployment` rolls out on change. `BuildConfig/hcp-perf` remains only for optional `--local-build` development builds | In-cluster builds as the production image path |
 | **Database** | PostgreSQL 15 (`quay.io/sclorg/postgresql-15-c9s:latest`) on a **20Gi** PVC (`postgres-data`). The image is publicly pullable from quay.io and needs **no Red Hat Customer Portal pull secret** | A managed Azure database service |
 | **DB migration & backups** | `pg_dump -Fc` / `pg_restore` via [`deploy/scripts/migrate-db.sh`](deploy/scripts/migrate-db.sh); **OADP / Velero + Kopia** via [`deploy/oadp/`](deploy/oadp/) and [`deploy/scripts/setup-oadp.sh`](deploy/scripts/setup-oadp.sh) | Logical dumps piped between live clusters as the primary backup mechanism |
 | **Entra external auth** (optional) | `deploy/infra/external-auth.bicep` + `deploy/infra/setup-entra-auth.sh` (Microsoft Entra ID external auth, GA API `2026-10-01`) | Bundled identity provider |
+
+### CI/CD Pipeline
+
+Three stages, each independent and idempotent:
+
+| Stage | What runs | Trigger |
+|---|---|---|
+| **Verification** | [`.github/workflows/ci.yml`](.github/workflows/ci.yml): `go vet`, `go test -race ./...`, `go build`, and `bash -n deploy/scripts/*.sh` — on the **self-hosted `arc-runner-set`** runners (no hosted GitHub minutes; the workflow points every Go cache at `$RUNNER_TEMP` because those images expose read-only defaults) | pull request to `main`, push to `main`, manual dispatch |
+| **Image build** | **Konflux** (Red Hat internal). [`deploy/konflux/component.yaml`](deploy/konflux/component.yaml) registers the application, component, and public `ImageRepository` and delegates the build to Pipelines-as-Code, which maintains the component's generated `.tekton/` PipelineRun; Konflux builds [`Dockerfile`](Dockerfile) and pushes the public image `quay.io/redhat-user-workloads/crt-redhat-acm-tenant/hypershift-lifecycle-perf:latest` | merge to `main` |
+| **Cluster rollout** | OpenShift **scheduled ImageStream import** (`importPolicy.scheduled`, roughly every 15 minutes) of that Quay tag, plus a `Deployment` `image.openshift.io/triggers` annotation that rewrites the container image and rolls out the new digest | continuous, no operator action |
+
+A merged `main` commit therefore reaches the dashboard without anyone running a build. To skip the ~15 minute wait, force the import:
+
+```bash
+oc -n hypershift-lifecycle-perf import-image hcp-perf:latest
+```
+
+`deploy/scripts/deploy-openshift.sh` does that import itself on every default deploy, so a fresh cluster is current immediately instead of waiting for the first scheduled import.
 
 ### 1. Provision a Dedicated ARO HCP Cluster (`deploy/infra/`)
 
@@ -53,16 +71,19 @@ deploy/infra/deploy-infra.sh
 
 ### 2. Deploy the App to OpenShift (`deploy/openshift/`)
 
-[`deploy/scripts/deploy-openshift.sh`](deploy/scripts/deploy-openshift.sh) applies [`deploy/openshift/`](deploy/openshift/) (Kustomize-ready manifests), creates `secret/postgres-credentials` with a generated password if absent, builds `hcp-perf:latest`, waits for `postgres` and `hcp-perf-web` rollouts, and health-checks the HTTPS Route. Re-running is idempotent.
+[`deploy/scripts/deploy-openshift.sh`](deploy/scripts/deploy-openshift.sh) applies [`deploy/openshift/`](deploy/openshift/) (Kustomize-ready manifests), creates `secret/postgres-credentials` with a generated password if absent, imports the Konflux `hcp-perf:latest` image into the namespace `ImageStream`, waits for `postgres` and `hcp-perf-web` rollouts, and health-checks the HTTPS Route. Re-running is idempotent.
 
 The kubeconfig must be supplied explicitly (via `KUBECONFIG` or `--kubeconfig`):
 
 ```bash
-# Full build + deploy
+# Import the latest Konflux image, then deploy
 deploy/scripts/deploy-openshift.sh --kubeconfig /path/to/kubeconfig
 
-# Manifest-only re-apply (reuse existing :latest image)
+# Manifest-only re-apply (reuse the currently imported :latest image)
 deploy/scripts/deploy-openshift.sh --skip-build --kubeconfig /path/to/kubeconfig
+
+# Build this working tree in-cluster (uncommitted changes) and restart web
+deploy/scripts/deploy-openshift.sh --local-build --kubeconfig /path/to/kubeconfig
 
 # Fresh deploy before a pg_restore migration (keeps scraper CronJob suspended)
 deploy/scripts/deploy-openshift.sh --suspend-cronjob --kubeconfig /path/to/kubeconfig
@@ -73,7 +94,8 @@ deploy/scripts/deploy-openshift.sh --backfill --wait-backfill --kubeconfig /path
 
 - `--kubeconfig <path>` kubeconfig to use (default: `$KUBECONFIG`; one of the two is required)
 - `--namespace <ns>` target namespace (default: `hypershift-lifecycle-perf`)
-- `--skip-build` apply manifests only, do not rebuild `hcp-perf:latest`
+- `--local-build` build `hcp-perf:latest` in-cluster from the working tree via `BuildConfig/hcp-perf` (includes uncommitted changes), then `rollout restart deployment/hcp-perf-web`. Development only: the next scheduled Quay import replaces it
+- `--skip-build` apply manifests only; neither import the Konflux image nor run a local build (keeps the current `:latest`)
 - `--suspend-cronjob` leave `cronjob/hcp-perf-scraper` suspended after deploy (useful during a `pg_restore` migration)
 - `--backfill` create a uniquely named one-shot job from `cronjob/hcp-perf-scraper`
 - `--wait-backfill` wait for that backfill job to complete (implies `--backfill`)
@@ -84,19 +106,28 @@ deploy/scripts/deploy-openshift.sh --backfill --wait-backfill --kubeconfig /path
 
 ## Routine Redeploy
 
-Change type decides whether the image has to be rebuilt. Both commands are idempotent and safe to re-run.
+The image is produced by Konflux and imported by the cluster, so most changes need no build step at all. Every command below is idempotent and safe to re-run.
 
 ```bash
-# Go code, templates/UI assets, or Dockerfile changed: rebuild hcp-perf:latest
-# inside the cluster, restart hcp-perf-web, and wait for rollout + health check.
+# Go code, templates/UI assets, or Dockerfile changed and merged to main:
+# nothing to run. Konflux publishes the new :latest, the ImageStream imports
+# it (~15m), and the Deployment trigger rolls out the new digest. To skip the
+# wait: oc -n hypershift-lifecycle-perf import-image hcp-perf:latest
+
+# Manifest-only change (YAML in deploy/openshift/): re-apply manifests, no
+# image work; the currently imported hcp-perf:latest is reused.
+deploy/scripts/deploy-openshift.sh --skip-build --kubeconfig /path/to/kubeconfig
+
+# Something changed on a cluster whose ImageStream is stale or never rolled out
+# (new cluster, trigger disabled, clock skew): import now, then wait for rollout.
 deploy/scripts/deploy-openshift.sh --kubeconfig /path/to/kubeconfig
 
-# Manifest-only change (YAML in deploy/openshift/): re-apply manifests only,
-# no rebuild; the existing hcp-perf:latest image is reused.
-deploy/scripts/deploy-openshift.sh --skip-build --kubeconfig /path/to/kubeconfig
+# Testing uncommitted local changes before they land on main: build the working
+# tree in-cluster and restart the Deployment.
+deploy/scripts/deploy-openshift.sh --local-build --kubeconfig /path/to/kubeconfig
 ```
 
-`--skip-build` still applies every manifest and still waits for the `postgres` and `hcp-perf-web` rollouts, so a manifest edit is verified the same way as a rebuild.
+`--skip-build` still applies every manifest and still waits for the `postgres` and `hcp-perf-web` rollouts, so a manifest edit is verified the same way as an image change.
 
 ## Database Migration & Disaster Recovery (Full Rebuild)
 
