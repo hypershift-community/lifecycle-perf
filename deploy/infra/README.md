@@ -13,7 +13,9 @@ The templates are adapted from ARO-HCP's `demo/bicep/` and use the GA
 | `cluster.bicep` | The 13 user-assigned identities, the Azure RBAC role assignments each ARO HCP operator needs on the customer network, and the cluster itself. |
 | `nodepool.bicep` | A machine pool attached to the cluster. |
 | `backup-storage.bicep` | Private `StorageV2` account and blob container for cluster backups (Velero/OADP). |
-| `deploy-infra.sh` | Wires the four templates together. |
+| `external-auth.bicep` | Optional Microsoft Entra ID external auth for an existing cluster: the `hcpOpenShiftClusters/externalAuths@2026-10-01` sub-resource plus claim mappings (see below). |
+| `deploy-infra.sh` | Wires the templates together into one idempotent deploy. |
+| `setup-entra-auth.sh` | Optional post-cluster wiring for Entra ID external auth (see below). |
 
 Nothing here is committed with a subscription or tenant ID: every value comes
 from the environment, the flags, or the deployment context.
@@ -110,6 +112,80 @@ az aro hcp cluster request-credential -g hcp-lifecycle-perf-rg \
 Credentials are temporary; revoke them with
 `az aro hcp cluster revoke-credential` when you are done.
 
+## Microsoft Entra ID external auth (optional)
+
+`external-auth.bicep` plus `setup-entra-auth.sh` put Microsoft Entra ID in
+front of an existing cluster, so users sign in with their Entra identity
+instead of a local `kubeadmin`/`htpasswd` account. Both are optional: skip them
+and the cluster keeps its default authentication.
+
+The templates use the GA `Microsoft.RedHatOpenShift/hcpOpenShiftClusters/externalAuths@2026-10-01`
+API, the same version the other templates target. External auth is opt-in: a
+plain `deploy-infra.sh` run leaves the cluster's authentication untouched, so
+the pieces below are applied as a separate deployment once the cluster exists.
+
+Division of labour:
+
+- `external-auth.bicep` only wires an **existing** Entra App Registration into
+  the cluster. It creates the `externalAuths` sub-resource that points the
+  cluster at the tenant's v2.0 OIDC issuer
+  (`https://login.microsoftonline.com/<tenant-id>/v2.0`) with the App
+  Registration's client ID as the audience, and declares two clients: the
+  Console as `Confidential` and the CLI as `Public`.
+- `setup-entra-auth.sh` creates and owns that App Registration - its redirect
+  URIs, optional claims and Console client secret - and runs the Bicep
+  deployment with the resulting `clientId`.
+
+Parameters (`external-auth.bicep`):
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `clusterName` | required | The existing ARO HCP cluster to attach external auth to |
+| `clientId` | required | Application (client) ID of the Entra App Registration |
+| `externalAuthName` | `entra` | Name of the external auth configuration on the cluster |
+| `tenantId` | current subscription tenant | Entra tenant whose OIDC issuer is trusted |
+| `usernameClaim` | `oid` | ID token claim mapped to the OpenShift username |
+| `usernamePrefix` | `entra:` | Prefix prepended to the mapped username |
+| `groupsClaim` | `groups` | ID token claim mapped to the OpenShift groups |
+| `groupsPrefix` | `entra:` | Prefix prepended to each mapped group |
+
+Mapping the object ID (`oid`) rather than email keeps identities stable across
+renames, and the `entra:` prefix keeps Entra-backed users and groups from
+colliding with local ones.
+
+The template outputs `externalAuthId`, `issuerUrl` and `consoleSecretName`
+(`entra-console-openshift-console` with the default name). Because ARO HCP does
+not sync the Console's OAuth secret from the management plane,
+`setup-entra-auth.sh` creates `secret/<consoleSecretName>` (key `clientSecret`)
+in `openshift-config` on the hosted cluster and upserts
+`ClusterRoleBinding/entra-<cluster>-admin` (`cluster-admin`). Secrets are never
+committed: no client secret appears in the template or in this repository.
+
+Run it once the cluster is `Succeeded` and you have an admin kubeconfig:
+
+```bash
+deploy/infra/setup-entra-auth.sh --what-if --kubeconfig /path/to/kubeconfig
+deploy/infra/setup-entra-auth.sh --kubeconfig /path/to/kubeconfig
+```
+
+Pass `--admin-group-oid <entra-group-id>` (repeatable or comma-separated) to
+grant `cluster-admin` to Entra group(s) in addition to the signed-in user.
+
+Once configured, log in with the `oc` OIDC exec plugin (`setup-entra-auth.sh`
+prints the exact command with your tenant and client IDs):
+
+```bash
+oc login https://api.<cluster-domain>:443 \
+  --exec-plugin=oc-oidc \
+  --issuer-url=https://login.microsoftonline.com/<tenant-id>/v2.0 \
+  --client-id=<client-id> \
+  --callback-port=8080 \
+  --extra-scopes=openid,profile,email
+```
+
+As always, every value (`<cluster>`, `<tenant-id>`, `<client-id>`, the API
+domain) comes from your `az` context and the deployment outputs.
+
 ## Backup storage
 
 `backup-storage.bicep` creates a `Standard_LRS` account with public blob access
@@ -121,17 +197,23 @@ unique per deployment; the script prints it at the end. Point
 ## Resource group pruner
 
 Some Azure subscriptions run a resource group pruner that deletes anything it
-does not recognize, which would take the cluster down mid-measurement. Before
-leaving a cluster running, confirm with the subscription owner whether a pruner
-is active, and if so file an exclusion for:
+does not recognize, which would take the cluster down mid-measurement. A
+deployment creates **three** resource groups, and a pruner exclusion request
+must name all three:
 
-- `CUSTOMER_RG_NAME` (the cluster and its network)
-- `BACKUPS_RG_NAME` (the backup storage)
+| Variable | Default | Contents |
+| --- | --- | --- |
+| `CUSTOMER_RG_NAME` | `<cluster>-rg` | The cluster and its customer VNet, subnets, NSG and Key Vault |
+| `MANAGED_RG_NAME` | `<cluster>-managed-rg` | Platform-managed cluster resources, including the control plane |
+| `BACKUPS_RG_NAME` | `<cluster>-backups-rg` | The backup Storage Account and `velero` container |
 
-Every resource group the script creates carries `purpose=lifecycle-perf`; use
+Before leaving a cluster running, confirm with the subscription owner whether a
+pruner is active, and if so file an exclusion for all three groups listed above.
+
+Every resource group the script *creates* carries `purpose=lifecycle-perf`; use
 that tag to identify them. For the internal HyperShift Azure dev subscription
-the janitor honours an `openshift_expiryDate` tag instead, so add it to both
-groups when applicable:
+the janitor honours an `openshift_expiryDate` tag instead, so add it to the two
+groups the script owns when applicable:
 
 ```bash
 EXPIRY_DATE=2027-01-09
@@ -140,4 +222,6 @@ for rg in hcp-lifecycle-perf-rg hcp-lifecycle-perf-backups-rg; do
 done
 ```
 
-The `-managed-rg` group is created and owned by the platform; do not tag it.
+`MANAGED_RG_NAME` is created and owned by the platform: include it in the
+pruner exclusion request, but **do not** tag it yourself - the platform manages
+that group's tags, and writing to them can be rejected or overwritten.
