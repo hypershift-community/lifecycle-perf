@@ -48,7 +48,7 @@ Three stages, each independent and idempotent:
 
 | Stage | What runs | Trigger |
 |---|---|---|
-| **Verification** | [`.github/workflows/ci.yml`](.github/workflows/ci.yml): `go vet`, `go test -race ./...`, `go build`, and `bash -n deploy/scripts/*.sh` — on the **self-hosted `arc-runner-set`** runners (no hosted GitHub minutes; the workflow points every Go cache at `$RUNNER_TEMP` because those images expose read-only defaults) | pull request to `main`, push to `main`, manual dispatch |
+| **Verification** | [`.github/workflows/ci.yml`](.github/workflows/ci.yml): `go vet`, `go test -race ./...`, `go build`, and `bash -n deploy/scripts/*.sh` — on the **self-hosted `arc-runner-set`** runners (no hosted GitHub minutes; runner pool manifests and onboarding live in [`deploy/github-actions-runner/`](deploy/github-actions-runner/README.md); the workflow points every Go cache at `$RUNNER_TEMP` because those images expose read-only defaults) | pull request to `main`, push to `main`, manual dispatch |
 | **Image build** | **Konflux** (Red Hat internal). [`deploy/konflux/component.yaml`](deploy/konflux/component.yaml) registers the application, component, and public `ImageRepository` and delegates the build to Pipelines-as-Code, which maintains the component's generated `.tekton/` PipelineRun; Konflux builds [`Dockerfile`](Dockerfile) and pushes the public image `quay.io/redhat-user-workloads/crt-redhat-acm-tenant/hypershift-lifecycle-perf:latest` | merge to `main` |
 | **Cluster rollout** | OpenShift **scheduled ImageStream import** (`importPolicy.scheduled`, roughly every 15 minutes) of that Quay tag, plus a `Deployment` `image.openshift.io/triggers` annotation that rewrites the container image and rolls out the new digest | continuous, no operator action |
 

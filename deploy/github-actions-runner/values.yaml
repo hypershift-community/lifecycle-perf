@@ -1,0 +1,38 @@
+# Repository-scoped pool on the existing shared ARC controller (chart 0.14.2).
+# Deploy in arc-lifecycle-perf, NOT the existing arc-runners or
+# arc-test-results namespaces.
+githubConfigUrl: "https://github.com/hypershift-community/lifecycle-perf"
+githubConfigSecret: "github-app"
+runnerScaleSetName: "arc-runner-set"
+
+controllerServiceAccount:
+  namespace: arc-systems
+  name: arc-gha-rs-controller
+
+# No idle job runners; keep this repository's burst capacity modest.
+minRunners: 0
+maxRunners: 2
+
+template:
+  spec:
+    automountServiceAccountToken: false
+    nodeSelector:
+      kubernetes.io/arch: arm64
+    containers:
+      - name: runner
+        image: quay.io/redhat-user-workloads/crt-redhat-acm-tenant/hypershift-gh-actions-runner@sha256:02e91d0bd4021f5173ea7fb33a42efe84fd228ab468c4ad103d6e3bf3b9a1869
+        command: ["/home/runner/run.sh"]
+        resources:
+          requests:
+            cpu: "4"
+            memory: "16Gi"
+          limits:
+            cpu: "4"
+            memory: "16Gi"
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/component: runner
