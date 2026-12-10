@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/parser"
+	"github.com/hypershift-community/lifecycle-perf/internal/parser"
 )
 
 // TestLivePostgresQueries exercises every dashboard query against a real

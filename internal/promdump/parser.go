@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/parser"
+	"github.com/hypershift-community/lifecycle-perf/internal/parser"
 )
 
 // Observation is one lifecycle duration sampled from a Prometheus matrix

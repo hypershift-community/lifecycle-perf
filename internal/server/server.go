@@ -11,11 +11,11 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/config"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/metrics"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/openmetrics"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/prreport"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/store"
+	"github.com/hypershift-community/lifecycle-perf/internal/config"
+	"github.com/hypershift-community/lifecycle-perf/internal/metrics"
+	"github.com/hypershift-community/lifecycle-perf/internal/openmetrics"
+	"github.com/hypershift-community/lifecycle-perf/internal/prreport"
+	"github.com/hypershift-community/lifecycle-perf/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 

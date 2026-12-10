@@ -1,4 +1,4 @@
-module github.com/bryan-cox/hypershift-lifecycle-perf
+module github.com/hypershift-community/lifecycle-perf
 
 go 1.25.0
 

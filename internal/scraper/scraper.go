@@ -12,11 +12,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/config"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/gcs"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/parser"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/promdump"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/store"
+	"github.com/hypershift-community/lifecycle-perf/internal/config"
+	"github.com/hypershift-community/lifecycle-perf/internal/gcs"
+	"github.com/hypershift-community/lifecycle-perf/internal/parser"
+	"github.com/hypershift-community/lifecycle-perf/internal/promdump"
+	"github.com/hypershift-community/lifecycle-perf/internal/store"
 )
 
 // ArtifactSource is the narrow view of the GCS client that the scraper needs.

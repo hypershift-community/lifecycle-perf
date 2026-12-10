@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/parser"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/promdump"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/prreport"
+	"github.com/hypershift-community/lifecycle-perf/internal/parser"
+	"github.com/hypershift-community/lifecycle-perf/internal/promdump"
+	"github.com/hypershift-community/lifecycle-perf/internal/prreport"
 )
 
 // RunRecord represents one scraped Prow job execution.

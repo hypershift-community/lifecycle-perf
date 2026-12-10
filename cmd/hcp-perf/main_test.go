@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/config"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/metrics"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/scraper"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/store"
+	"github.com/hypershift-community/lifecycle-perf/internal/config"
+	"github.com/hypershift-community/lifecycle-perf/internal/metrics"
+	"github.com/hypershift-community/lifecycle-perf/internal/scraper"
+	"github.com/hypershift-community/lifecycle-perf/internal/store"
 )
 
 var (

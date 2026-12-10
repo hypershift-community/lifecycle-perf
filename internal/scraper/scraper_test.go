@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/config"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/gcs"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/parser"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/promdump"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/store"
+	"github.com/hypershift-community/lifecycle-perf/internal/config"
+	"github.com/hypershift-community/lifecycle-perf/internal/gcs"
+	"github.com/hypershift-community/lifecycle-perf/internal/parser"
+	"github.com/hypershift-community/lifecycle-perf/internal/promdump"
+	"github.com/hypershift-community/lifecycle-perf/internal/store"
 )
 
 const testProwBaseURL = "https://prow.ci.openshift.org"

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/config"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/metrics"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/prreport"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/store"
+	"github.com/hypershift-community/lifecycle-perf/internal/config"
+	"github.com/hypershift-community/lifecycle-perf/internal/metrics"
+	"github.com/hypershift-community/lifecycle-perf/internal/prreport"
+	"github.com/hypershift-community/lifecycle-perf/internal/store"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -719,6 +719,38 @@ func TestServesIndexHTML(t *testing.T) {
 	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-cache" {
 		t.Errorf("Cache-Control = %q, want %q", got, "no-cache")
+	}
+}
+
+// TestIndexHTMLHasExtendedWindowOptions guards the window selector so the longer
+// reporting windows stay offered alongside the original 1-90 day choices.
+func TestIndexHTMLHasExtendedWindowOptions(t *testing.T) {
+	h := newTestServer(t, &fakeStore{})
+
+	rec := doRequest(t, h, http.MethodGet, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := rec.Body.String()
+
+	for _, want := range []string{
+		`<option value="30" selected>Last 30 days</option>`,
+		`<option value="90">Last 90 days</option>`,
+		`<option value="180">Last 180 days</option>`,
+		`<option value="365">Last 365 days</option>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("index.html missing %q", want)
+		}
+	}
+
+	// Ordering matters for the dropdown: the long windows follow the 90 day
+	// entry and must close out the select element.
+	idx90 := strings.Index(body, `<option value="90">Last 90 days</option>`)
+	idx180 := strings.Index(body, `<option value="180">Last 180 days</option>`)
+	idx365 := strings.Index(body, `<option value="365">Last 365 days</option>`)
+	if !(idx90 >= 0 && idx90 < idx180 && idx180 < idx365) {
+		t.Errorf("window options out of order: 90=%d 180=%d 365=%d", idx90, idx180, idx365)
 	}
 }
 

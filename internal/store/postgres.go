@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/parser"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/promdump"
-	"github.com/bryan-cox/hypershift-lifecycle-perf/internal/prreport"
+	"github.com/hypershift-community/lifecycle-perf/internal/parser"
+	"github.com/hypershift-community/lifecycle-perf/internal/promdump"
+	"github.com/hypershift-community/lifecycle-perf/internal/prreport"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
