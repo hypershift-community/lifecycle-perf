@@ -78,7 +78,6 @@ resource externalAuth 'Microsoft.RedHatOpenShift/hcpOpenShiftClusters/externalAu
         }
         groups: {
           claim: groupsClaim
-          prefixPolicy: 'Prefix'
           prefix: groupsPrefix
         }
       }
