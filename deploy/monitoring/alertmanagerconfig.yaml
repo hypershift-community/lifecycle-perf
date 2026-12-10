@@ -31,7 +31,11 @@ spec:
             key: url
           channel: "#team-ocp-hypershift-alerts"
           sendResolved: true
-          title: '[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }})'
+          color: '{{ if eq .Status "resolved" }}good{{ else if eq .CommonLabels.severity "critical" }}danger{{ else }}warning{{ end }}'
+          titleLink: '{{ .ExternalURL }}/#/alerts'
+          title: ':chart_with_upwards_trend: HyperShift Lifecycle Perf Cluster {{ if eq .Status "resolved" }}:large_green_circle: RESOLVED{{ else if eq .CommonLabels.severity "critical" }}:red_circle: CRITICAL FIRING{{ else }}:large_yellow_circle: WARNING FIRING{{ end }} - {{ .CommonLabels.alertname }}'
+          mrkdwnIn:
+            - text
           text: |-
             {{ range .Alerts }}*{{ .Annotations.summary }}*
             {{ .Annotations.description }}
