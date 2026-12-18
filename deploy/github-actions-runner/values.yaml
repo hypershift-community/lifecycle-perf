@@ -20,7 +20,7 @@ template:
       kubernetes.io/arch: arm64
     containers:
       - name: runner
-        image: quay.io/redhat-user-workloads/crt-redhat-acm-tenant/hypershift-gh-actions-runner@sha256:02e91d0bd4021f5173ea7fb33a42efe84fd228ab468c4ad103d6e3bf3b9a1869
+        image: quay.io/redhat-user-workloads/crt-redhat-acm-tenant/hypershift-gh-actions-runner@sha256:218392c1f64565de1ab6bf886381e35c9776e4cc6000a45b72ccf9cd08316654
         command: ["/home/runner/run.sh"]
         resources:
           requests:
